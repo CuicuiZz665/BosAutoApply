@@ -78,6 +78,34 @@
     return null;
   }
 
+  // 同 queryFirst，但只返回当前真实可见的元素。
+  // 隐藏元素（display:none，含祖先隐藏——比如关闭后仍挂载在 DOM 里的弹窗）
+  // 没有 getClientRects，天然被过滤；position:fixed 的可见元素不受影响。
+  function queryFirstVisible(root, selectors) {
+    for (const sel of selectors) {
+      for (const el of root.querySelectorAll(sel)) {
+        if (isVisible(el)) return el;
+      }
+    }
+    return null;
+  }
+
+  function isVisible(el) {
+    if (!el) return false;
+    return el.getClientRects().length > 0;
+  }
+
+  // 元素"自身直接持有"的文本（只算直接子文本节点，不含子元素里的文字）。
+  // 用于区分"弹窗标题这个元素本身就写着这句话"和"整个 body 恰好包含这句话"，
+  // 后者会让关闭后仍挂载的隐藏弹窗永久误命中。
+  function ownText(el) {
+    let t = '';
+    for (const node of el.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) t += node.textContent;
+    }
+    return t.trim();
+  }
+
   function queryAllFirst(root, selectors) {
     for (const sel of selectors) {
       const els = root.querySelectorAll(sel);
@@ -86,9 +114,16 @@
     return [];
   }
 
-  function findByText(root, tagSelector, textIncludesList) {
+  // 按文字查找元素。默认要求元素可见；exact=true 时只认元素自身直接持有的
+  // 文本且须完全相等（避免全文档搜"发送"时误点"简历已发送"之类的长文案）。
+  function findByText(root, tagSelector, textIncludesList, { exact = false } = {}) {
     const candidates = Array.from(root.querySelectorAll(tagSelector));
     return candidates.find((el) => {
+      if (!isVisible(el)) return false;
+      if (exact) {
+        const own = ownText(el);
+        return textIncludesList.some((needle) => own === needle);
+      }
       const t = (el.textContent || '').trim();
       return textIncludesList.some((needle) => t.includes(needle));
     }) || null;
@@ -163,19 +198,70 @@
     element.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
+  // ---- 聊天编辑器统一抽象：同时兼容 <textarea> 和 contenteditable div ----
+  // 新版职位页（/web/geek/jobs）的聊天抽屉用的是 contenteditable 富文本编辑器，
+  // setNativeValue 对它完全无效（静默失败），导致"话术没打进去、发送没发生、
+  // 但计数照样 +1"的假投递。这里按编辑器类型分别读写。
+
+  function isContentEditable(el) {
+    return !!(el && el.isContentEditable);
+  }
+
+  // 读取编辑器当前文本（contenteditable 里常混入零宽字符/换行占位，一并清掉）
+  function editorText(el) {
+    const raw = isContentEditable(el) ? (el.textContent || '') : (el.value || '');
+    return raw.replace(/[\u200b\n\r]/g, '').trim();
+  }
+
+  function clearEditor(el) {
+    if (isContentEditable(el)) {
+      el.focus();
+      const selection = window.getSelection();
+      if (selection) {
+        selection.removeAllRanges();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        selection.addRange(range);
+      }
+      document.execCommand('delete');
+      if (el.textContent) el.textContent = '';
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+    } else {
+      setNativeValue(el, '');
+    }
+  }
+
+  function insertCharIntoEditable(el, ch) {
+    el.focus();
+    // execCommand 虽被标记废弃，但仍是往 contenteditable 原生插入文本并触发
+    // 框架（Vue/React）监听的 input 事件的最可靠方式，Chrome 下可用
+    const ok = document.execCommand('insertText', false, ch);
+    if (!ok) {
+      el.textContent += ch;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }));
+    }
+  }
+
   // 逐字符"打字"，而不是一次性把整段文字塞进输入框，这样在页面上能看到文字
   // 一个字一个字冒出来，也顺带让单次操作耗时更接近真人手速。
+  // 返回 true 表示话术确实写进了编辑器（发送前先自检，写不进去就不发送）。
   async function typeLikeHuman(element, text) {
-    setNativeValue(element, '');
+    await clearEditor(element);
     await sleep(randomDelay(200, 400));
     let current = '';
     for (const ch of text) {
-      if (state.stopRequested) return;
+      if (state.stopRequested) return false;
       current += ch;
-      setNativeValue(element, current);
+      if (isContentEditable(element)) {
+        insertCharIntoEditable(element, ch);
+      } else {
+        setNativeValue(element, current);
+      }
       await sleep(30 + Math.random() * 70);
     }
     await sleep(randomDelay(300, 600));
+    const landed = editorText(element).replace(/\s/g, '') === text.replace(/\s/g, '');
+    return landed;
   }
 
   // 给即将点击的元素画一圈短暂的高亮框，方便肉眼看到插件正在点哪个按钮。
@@ -422,13 +508,14 @@
 
   // 清掉可能挡在流程中间的通用弹窗（完善简历提示、活动广告等）。
   // 专门处理"已向BOSS发送消息"确认框的逻辑在 sendGreeting 里，这里只处理其余的。
+  // 只点"当前可见"的关闭按钮——弹窗关闭后仍挂载在 DOM 里的隐藏按钮不碰。
   async function dismissGenericDialog() {
     const closeBtn = findByText(document, 'button, span, a, i, div', SEL.genericDialogCloseTexts);
     if (closeBtn) {
       await humanClick(closeBtn);
       return true;
     }
-    const closeIcon = queryFirst(document, SEL.genericDialogCloseIconSelectors);
+    const closeIcon = queryFirstVisible(document, SEL.genericDialogCloseIconSelectors);
     if (closeIcon) {
       await humanClick(closeIcon);
       return true;
@@ -454,28 +541,91 @@
     return true;
   }
 
+  // 找出"自身持有指定文字且当前可见"的元素（用于弹窗标题/按钮的精确判定）。
+  // 优先看元素直接持有的文本；若文字被拆进多个子 span（框架常见写法），
+  // 退而求其次接受"小体量"可见容器的完整文本——弹窗标题/按钮很小，
+  // 整页容器的 textContent 巨大，天然被排除，不会重蹈全文档误匹配的覆辙。
+  function findVisibleWithOwnText(tagSelector, needles) {
+    return Array.from(document.querySelectorAll(tagSelector)).filter((el) => {
+      if (!isVisible(el)) return false;
+      if (needles.some((needle) => ownText(el).includes(needle))) return true;
+      const full = (el.textContent || '').trim();
+      return full.length > 0 && full.length <= 60 && needles.some((needle) => full.includes(needle));
+    });
+  }
+
   function findAutoSentDialogButtons() {
-    const hasDialogText = SEL.autoSentDialogHints.some((hint) => document.body.textContent.includes(hint));
-    if (!hasDialogText) return null;
-    const stayBtn = findByText(document, 'button, span, a, div', SEL.autoSentDialogStayButtonTexts);
-    const continueBtn = findByText(document, 'button, span, a, div', SEL.autoSentDialogContinueButtonTexts);
+    // 只认"当前真实可见"的确认框：标题文字必须是某个可见元素自身持有的文本。
+    // 旧实现扫整个 body.textContent——弹窗关闭后若仍挂载在 DOM 里（Vue 隐藏不
+    // 销毁），之后每个职位都会被误判成"BOSS 已自动发出默认招呼语"，点击的是
+    // 隐藏的无效按钮，计数虚增而实际一条消息都没发出去。
+    const hintEls = findVisibleWithOwnText('div, span, p', SEL.autoSentDialogHints);
+    if (hintEls.length === 0) return null;
+
+    // 按钮必须与弹窗标题同处一个子树（互相包含），且不在职位卡片里——
+    // 列表里已沟通过的卡片上也有"继续沟通"字样，绝不能点到卡片上去
+    const cardSel = (SEL.jobCard || []).join(',');
+    const inSameDialog = (btn) => hintEls.some((h) => h === btn || h.contains(btn) || btn.contains(h));
+    const pick = (texts) =>
+      findVisibleWithOwnText('button, span, a, div', texts).find(
+        (btn) => inSameDialog(btn) && !(cardSel && btn.closest(cardSel))
+      ) || null;
+
+    const stayBtn = pick(SEL.autoSentDialogStayButtonTexts);
+    const continueBtn = pick(SEL.autoSentDialogContinueButtonTexts);
     if (!stayBtn && !continueBtn) return null;
     return { stayBtn, continueBtn };
   }
 
-  // 在聊天输入框里逐字输入话术并发送（成功返回 true）
+  function pressEnter(el) {
+    const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    el.dispatchEvent(new KeyboardEvent('keydown', opts));
+    el.dispatchEvent(new KeyboardEvent('keypress', opts));
+    el.dispatchEvent(new KeyboardEvent('keyup', opts));
+  }
+
+  // 在聊天输入框里逐字输入话术并发送。
+  // 返回 true 的唯一标准：发送后编辑器被清空（BOSS 发送成功会清空输入框），
+  // 或聊天面板已关闭（视为已发出）。只"点了发送按钮"不算数——
+  // 这正是此前"面板显示已投递 65、实际只发出 4 条"的假成功来源。
   async function typeAndSendGreeting(input, text) {
     await humanClick(input);
-    await typeLikeHuman(input, text);
-    const sendBtn = queryFirst(document, SEL.chatSendButton) || findByText(document, 'button, span, div', ['发送']);
+
+    const typedOk = await typeLikeHuman(input, text);
+    if (!typedOk) {
+      log('话术未能写入聊天输入框（新版页面的编辑器结构可能未被覆盖，请把输入框元素结构补充到 selectors.js 的 chatInput）', 'error');
+      return false;
+    }
+
+    const sendBtn = queryFirstVisible(document, SEL.chatSendButton) ||
+      findByText(document, 'button, span, div', ['发送'], { exact: true });
+
     if (sendBtn) {
       await humanClick(sendBtn);
     } else {
-      // 回退方案：模拟回车发送
       await sleep(randomDelay(200, 500));
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-      input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+      pressEnter(input);
     }
+
+    const confirmSent = async () => {
+      if (state.stopRequested) return false;
+      // 面板在发送后整体关闭 → 编辑器脱离文档，按已发出计
+      if (!input.isConnected) return true;
+      return !!(await waitFor(() => !input.isConnected || editorText(input) === '', { timeout: 4000 }));
+    };
+
+    let sent = await confirmSent();
+    if (!sent && !state.stopRequested) {
+      log('点击发送后输入框未被清空，改用回车补发一次', 'warn');
+      pressEnter(input);
+      sent = await confirmSent();
+    }
+    if (!sent) {
+      if (state.stopRequested) return false;
+      if (!input.isConnected) return true;
+      log(`未能确认消息真实发出（输入框内容仍在：${editorText(input).slice(0, 30)}…）`, 'error');
+    }
+    return sent;
   }
 
   // 尝试关闭聊天弹层/面板，回到职位列表继续
@@ -500,7 +650,7 @@
     //    打开聊天面板，把自定义话术作为第二条消息补发（默认招呼语无法阻止或
     //    替换，这是平台机制）；补发失败则仅确认弹窗、继续下一个职位。
     const outcome = await waitFor(() => {
-      const input = queryFirst(document, SEL.chatInput);
+      const input = queryFirstVisible(document, SEL.chatInput);
       if (input) return { type: 'input', input };
       const dialog = findAutoSentDialogButtons();
       if (dialog) return { type: 'auto-sent', dialog };
@@ -508,18 +658,22 @@
     }, { timeout: 6000 });
 
     if (!outcome) {
-      return { ok: false, reason: '未找到聊天输入框，也没有检测到发送确认弹窗（可能页面结构已变化，或该职位需要先完善简历）' };
+      return {
+        ok: false,
+        reason: state.stopRequested
+          ? '任务已停止'
+          : '未找到聊天输入框，也没有检测到发送确认弹窗（可能页面结构已变化，或该职位需要先完善简历）'
+      };
     }
 
     if (outcome.type === 'auto-sent') {
       let appended = false;
       if (greetingText && outcome.dialog.continueBtn) {
         await humanClick(outcome.dialog.continueBtn);
-        const input = await waitFor(() => queryFirst(document, SEL.chatInput), { timeout: 5000 });
+        const input = await waitFor(() => queryFirstVisible(document, SEL.chatInput), { timeout: 5000 });
         if (input) {
           try {
-            await typeAndSendGreeting(input, greetingText);
-            appended = true;
+            appended = await typeAndSendGreeting(input, greetingText);
             await sleep(randomDelay(500, 1000));
             await closeChatPanel();
           } catch (_e) {
@@ -527,7 +681,9 @@
           }
         }
         if (!appended) {
-          // 补发失败：确认框可能还开着（点了"继续沟通"没打开面板），关掉它继续
+          // 补发失败：确认框可能还开着（点了"继续沟通"没打开面板），关掉它继续。
+          // 注意：默认招呼语本身已由 BOSS 真实发出（可见弹窗确认过），所以这不
+          // 算失败，仍计为已投递；只是自定义话术没能补上。
           const dialogAgain = findAutoSentDialogButtons();
           if (dialogAgain) {
             const b = dialogAgain.stayBtn || dialogAgain.continueBtn;
@@ -541,7 +697,12 @@
       return { ok: true, usedDefaultGreeting: !appended, appendedGreeting: appended };
     }
 
-    await typeAndSendGreeting(outcome.input, greetingText);
+    // 输入框路径：只有 typeAndSendGreeting 确认"消息真实发出"（发送后输入框
+    // 被清空/面板关闭）才算成功，杜绝"打不进字也计数"的假投递。
+    const sent = await typeAndSendGreeting(outcome.input, greetingText);
+    if (!sent) {
+      return { ok: false, reason: '话术已输入，但未能确认消息真实发出（发送按钮与回车均未生效）' };
+    }
     return { ok: true };
   }
 
@@ -712,7 +873,7 @@
             seen.add(info.jobId);
             await markSeen(info.jobId);
           } else {
-            state.errorCount += 1;
+            if (!state.stopRequested) state.errorCount += 1;
             log(`《${info.title}》@${info.company}：${result.reason}（下次会重试）`, 'error');
           }
         } catch (e) {

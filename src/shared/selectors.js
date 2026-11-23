@@ -22,7 +22,9 @@ const BOSS_SELECTORS = {
   // 旧版列表（/web/geek/job）：.company-name
   companyName: ['.boss-info .boss-name', '.boss-name', '.company-name', '.company-text .name'],
 
-  // 卡片内：薪资（新版为 .job-salary，旧版为 .salary）
+  // 卡片内：薪资（新版为 .job-salary，旧版为 .salary）。
+  // 注意：新版部分卡片薪资数字用图标字体渲染，textContent 只剩"-K"这类残缺
+  // 文本，此时脚本按"薪资不可解析"处理（不做薪资过滤），属已知限制。
   jobSalary: ['.job-salary', '.salary'],
 
   // 卡片内：标签（学历/经验/技能标签等），用于关键词匹配
@@ -40,10 +42,21 @@ const BOSS_SELECTORS = {
   // 聊天对话框（点击打招呼后弹出/跳转的会话面板）
   chatDialog: ['.dialog-container', '.chat-panel', '.im-chat-panel'],
 
-  // 聊天输入框
-  chatInput: ['.chat-input textarea', '.im-editor-input', 'textarea.input-area'],
+  // 聊天输入框。
+  // 旧版聊天页是 <textarea>；新版职位页（/web/geek/jobs）的聊天抽屉用的是
+  // contenteditable 富文本编辑器（div），必须靠下面的候选命中——
+  // 脚本会自动区分两种编辑器并用不同方式输入。
+  // 若仍打不进字，请 F12 选中输入框，把它的 class 补充到下面。
+  chatInput: [
+    '.chat-input textarea',
+    '.im-editor-input',
+    'textarea.input-area',
+    '.chat-input [contenteditable="true"]',
+    '.chat-editor [contenteditable="true"]',
+    '[contenteditable="true"]' // 兜底：页面上可见的第一个富文本编辑器
+  ],
 
-  // 聊天发送按钮
+  // 聊天发送按钮（找不到时脚本会回退为：可见且文字恰为"发送"的元素 / 回车键）
   chatSendButton: ['.chat-input .send-btn', '.btn-send', '.send-message-btn'],
 
   // 一些"已沟通/继续沟通"之类的按钮文案，用来判断这个岗位是否已经打过招呼
