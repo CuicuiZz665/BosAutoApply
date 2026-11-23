@@ -10,6 +10,40 @@ let latestState = {
   log: []
 };
 
+// 最近一次上报进度的标签页。任务实际跑在页面里，页面销毁（关闭标签页/
+// 整页跳转/刷新）任务就无声死亡——这里记录 tabId 用于把中断显式化。
+let lastProgressTabId = null;
+
+function markInterrupted(reason) {
+  if (!latestState.running) return;
+  latestState = {
+    ...latestState,
+    running: false,
+    log: [
+      ...(latestState.log || []),
+      { time: new Date().toLocaleTimeString('zh-CN', { hour12: false }), message: reason, level: 'error' }
+    ]
+  };
+  chrome.storage.local.set({ ba_latest_state: latestState }).catch(() => {});
+  if (lastProgressTabId != null) {
+    chrome.action.setBadgeText({ text: '', tabId: lastProgressTabId }).catch(() => {});
+  }
+}
+
+// 页面销毁 = 任务中断。没有这些监听的话，background 缓存的快照会永远
+// 停留在"运行中"，用户打开面板看到的是死前的遗照。
+// 注意：SPA 内部路由（自动搜索/翻页，pushState）不触发 loading，不会误报。
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (tabId !== lastProgressTabId) return;
+  markInterrupted('⚠️ 任务中断：Boss 页面标签被关闭（任务随页面销毁，需要重新启动）');
+  lastProgressTabId = null;
+});
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (tabId === lastProgressTabId && info.status === 'loading' && latestState.running) {
+    markInterrupted('⚠️ 任务中断：Boss 页面发生整页跳转或刷新（任务随页面销毁，需要重新启动）');
+  }
+});
+
 // 兜底：任何未捕获的 Promise 拒绝都只记日志，不让 service worker 崩掉
 self.addEventListener('unhandledrejection', (event) => {
   console.warn('[background] 未捕获的异步错误（已忽略）:', event.reason);
@@ -25,6 +59,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       chrome.storage.local.set({ ba_latest_state: latestState }).catch(() => {});
 
       if (sender.tab && sender.tab.id) {
+        lastProgressTabId = sender.tab.id;
         const badgeText = latestState.running ? String(latestState.appliedCount) : '';
         chrome.action.setBadgeText({ text: badgeText, tabId: sender.tab.id }).catch(() => {});
         chrome.action.setBadgeBackgroundColor({ color: '#2563eb', tabId: sender.tab.id }).catch(() => {});

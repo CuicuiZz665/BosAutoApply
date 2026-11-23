@@ -241,8 +241,10 @@ async function init() {
           }
           [
             ['title', ['.job-name', '.job-title']],
-            ['company', ['.company-name', '.company-text .name']],
-            ['salary', ['.salary']],
+            // 与 selectors.js 的候选保持一致：新版卡片公司名在 .boss-info .boss-name，
+            // 薪资在 .job-salary（否则新版页面诊断永远显示 company/salary 为 null）
+            ['company', ['.boss-info .boss-name', '.boss-name', '.company-name', '.company-text .name']],
+            ['salary', ['.job-salary', '.salary']],
             ['area', ['.job-area', '.company-location']],
             ['desc', ['.info-desc', '.job-desc']]
           ].forEach(([k, sels]) => {
