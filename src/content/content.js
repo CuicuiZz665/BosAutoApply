@@ -528,11 +528,16 @@
     let chatBtn = queryFirst(card, SEL.cardChatButton) || findByText(card, 'button, a, span', ['打招呼', '立即沟通', '沟通']);
 
     if (!chatBtn) {
-      // 退而求其次：点击卡片本身，唤出详情面板，再在详情面板里找按钮
+      // 退而求其次：点击卡片本身，唤出详情面板，再在详情面板里找按钮。
+      // 新版 /web/geek/jobs 页："立即沟通"在右侧详情抽屉里（a.op-btn-chat），
+      // 优先在抽屉范围内找，避免全文档搜索点到无关元素（比如列表里已沟通
+      // 卡片上的"继续沟通"文案）。
       await humanClick(card);
       await sleep(randomDelay(400, 800));
-      const detailRoot = document;
-      chatBtn = findByText(detailRoot, 'button, a, span', ['打招呼', '立即沟通']);
+      const drawer = queryFirst(document, SEL.jobDetailDrawer);
+      chatBtn =
+        (drawer && (queryFirst(drawer, SEL.drawerChatButton) || findByText(drawer, 'button, a, span', ['打招呼', '立即沟通']))) ||
+        findByText(document, 'button, a, span', ['打招呼', '立即沟通']);
     }
 
     if (!chatBtn) return false;
@@ -554,16 +559,13 @@
     });
   }
 
-  function findAutoSentDialogButtons() {
-    // 只认"当前真实可见"的确认框：标题文字必须是某个可见元素自身持有的文本。
-    // 旧实现扫整个 body.textContent——弹窗关闭后若仍挂载在 DOM 里（Vue 隐藏不
-    // 销毁），之后每个职位都会被误判成"BOSS 已自动发出默认招呼语"，点击的是
-    // 隐藏的无效按钮，计数虚增而实际一条消息都没发出去。
-    const hintEls = findVisibleWithOwnText('div, span, p', SEL.autoSentDialogHints);
+  // 通用"标题 + 按钮组"弹窗查找：标题文字必须是某个可见元素自身持有的文本，
+  // 按钮必须与标题同处一个子树（互相包含）且不在职位卡片里。
+  // buttonTextGroups 是多组候选文案，返回与各组对应的按钮数组（可含 null）。
+  function findDialogWithButtons(titleHints, buttonTextGroups) {
+    const hintEls = findVisibleWithOwnText('div, span, p', titleHints);
     if (hintEls.length === 0) return null;
 
-    // 按钮必须与弹窗标题同处一个子树（互相包含），且不在职位卡片里——
-    // 列表里已沟通过的卡片上也有"继续沟通"字样，绝不能点到卡片上去
     const cardSel = (SEL.jobCard || []).join(',');
     const inSameDialog = (btn) => hintEls.some((h) => h === btn || h.contains(btn) || btn.contains(h));
     const pick = (texts) =>
@@ -571,10 +573,29 @@
         (btn) => inSameDialog(btn) && !(cardSel && btn.closest(cardSel))
       ) || null;
 
-    const stayBtn = pick(SEL.autoSentDialogStayButtonTexts);
-    const continueBtn = pick(SEL.autoSentDialogContinueButtonTexts);
-    if (!stayBtn && !continueBtn) return null;
-    return { stayBtn, continueBtn };
+    const buttons = buttonTextGroups.map(pick);
+    if (buttons.every((b) => !b)) return null;
+    return buttons;
+  }
+
+  function findAutoSentDialogButtons() {
+    // 只认"当前真实可见"的确认框（"已向BOSS发送消息"）。
+    // 旧实现扫整个 body.textContent——弹窗关闭后若仍挂载在 DOM 里（Vue 隐藏不
+    // 销毁），之后每个职位都会被误判成"BOSS 已自动发出默认招呼语"，点击的是
+    // 隐藏的无效按钮，计数虚增而实际一条消息都没发出去。
+    const buttons = findDialogWithButtons(SEL.autoSentDialogHints, [
+      SEL.autoSentDialogStayButtonTexts,
+      SEL.autoSentDialogContinueButtonTexts
+    ]);
+    if (!buttons) return null;
+    return { stayBtn: buttons[0], continueBtn: buttons[1] };
+  }
+
+  // 新版页面点"立即沟通"后先弹的二级确认框（"开聊提醒"）：确认后 BOSS 才
+  // 真正建立会话。返回其确认按钮。
+  function findChatRemindDialogButton() {
+    const buttons = findDialogWithButtons(SEL.chatRemindDialogTitleHints, [SEL.chatRemindDialogConfirmTexts]);
+    return buttons ? buttons[0] : null;
   }
 
   function pressEnter(el) {
@@ -642,20 +663,157 @@
     await sleep(400);
   }
 
+  // ---- 新版页面开聊接口路线（/wapi/zpgeek/friend/add.json）----
+  // 新版 /web/geek/jobs 页把"立即沟通"收进右侧详情抽屉（a.op-btn-chat），
+  // 聊天面板 DOM 又频繁改版，纯 DOM 点击一改版就整体失效（表现为连续
+  // "未找到聊天输入框"异常）。这里改走页面按钮背后的同一个接口：
+  // 从列表组件的 Vue 实例取 securityId/encryptJobId/lid（隔离世界读不到
+  // __vue__，经 background 在主世界执行后回传），直接 POST 发起开聊。
+  // 接口开聊使用 BOSS「消息通知-设置招呼语」里配置的默认话术；
+  // 自定义话术仍只在下方 DOM 兜底路线的聊天输入框里生效。
+  // DOM 老路线完整保留：接口数据不可用（老页面/改版）时自动回退。
+
+  let jobDataMap = new Map(); // encryptJobId -> {securityId, encryptJobId, lid, ...}
+  let jobDataMapLoading = null;
+
+  function readCookie(name) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = document.cookie.match(new RegExp('(?:^|; )' + escaped + '=([^;]*)'));
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  // 卡片上职位详情链接形如 /job_detail/<encryptJobId>.html，用它对齐 Vue jobList
+  function encryptJobIdFromCard(card) {
+    const link = card.querySelector('a[href*="/job_detail/"]');
+    if (!link) return '';
+    const m = (link.getAttribute('href') || '').match(/job_detail\/([a-zA-Z0-9_-]+)\.html/);
+    return m ? m[1] : '';
+  }
+
+  async function refreshJobDataMap() {
+    if (jobDataMapLoading) return jobDataMapLoading;
+    jobDataMapLoading = (async () => {
+      try {
+        const list = await chrome.runtime.sendMessage({ type: 'BA_GET_JOBLIST' });
+        const next = new Map();
+        for (const j of list || []) {
+          if (j && j.encryptJobId && j.securityId) next.set(j.encryptJobId, j);
+        }
+        jobDataMap = next;
+      } catch (_e) {
+        // background 不可达或主世界读取失败：保持旧缓存，走 DOM 兜底
+      } finally {
+        jobDataMapLoading = null;
+      }
+      return jobDataMap;
+    })();
+    return jobDataMapLoading;
+  }
+
+  // 平台限制/风控类文案：命中则停止整个任务，避免连续请求加重风控
+  const LIMIT_HINT_RE = /上限|已达|频繁|验证|验证码|登录|失效|安全|风控|异常|稍后|暂时无法|账号/;
+
+  async function startChatViaApi(jobData) {
+    const params = new URLSearchParams({
+      securityId: jobData.securityId,
+      jobId: jobData.encryptJobId,
+      lid: jobData.lid || ''
+    });
+    const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+    const token = readCookie('bst');
+    if (token) headers.Zp_token = token;
+
+    let data = null;
+    try {
+      const res = await fetch(`/wapi/zpgeek/friend/add.json?${params.toString()}`, {
+        method: 'POST',
+        credentials: 'include',
+        headers
+      });
+      data = await res.json().catch(() => null);
+      if (!res.ok) {
+        return { ok: false, limited: res.status === 403 || res.status === 429, reason: `开聊接口 HTTP ${res.status}` };
+      }
+    } catch (e) {
+      return { ok: false, reason: `开聊接口请求失败：${e.message}` };
+    }
+
+    const message = String((data && (data.message || data.msg)) || '');
+    const zpData = (data && data.zpData) || {};
+    const chatRemind =
+      (zpData.bizData && zpData.bizData.chatRemindDialog) || zpData.chatRemindDialog || (data && data.chatRemindDialog);
+
+    if (data && (data.code === 0 || message === 'Success')) {
+      return { ok: true, usedDefaultGreeting: true };
+    }
+    if (chatRemind) {
+      // 开聊提醒（二级确认语义）：接口已受理开聊，按软成功处理
+      return { ok: true, usedDefaultGreeting: true, chatRemind: true };
+    }
+    if (LIMIT_HINT_RE.test(message)) {
+      return { ok: false, limited: true, reason: message || `开聊接口返回 code=${data && data.code}` };
+    }
+    if (/已经|已是|好友/.test(message)) {
+      return { ok: false, alreadyChatted: true, reason: message || '接口显示已沟通过' };
+    }
+    return { ok: false, reason: message || `开聊接口返回 code=${data && data.code}` };
+  }
+
+  // 统一投递入口：优先开聊接口，Vue 数据不可用时回退 DOM 点击路线
+  async function deliverJob(card, info, cfg) {
+    const encryptId = encryptJobIdFromCard(card);
+    let jobData = encryptId ? jobDataMap.get(encryptId) || null : null;
+    if (!jobData) {
+      await refreshJobDataMap();
+      jobData = encryptId ? jobDataMap.get(encryptId) || null : null;
+    }
+    if (jobData) {
+      return startChatViaApi(jobData);
+    }
+
+    const opened = await openChatForCard(card);
+    if (!opened) {
+      return { ok: false, reason: '未找到打招呼按钮，且开聊接口数据不可用（请确认在职位搜索结果页运行）' };
+    }
+    return sendGreeting(cfg.greeting);
+  }
+
   async function sendGreeting(greetingText) {
-    // 点击"打招呼"后，BOSS 可能出现两种情况，谁先出现处理谁：
+    // 点击"打招呼"后，BOSS 可能出现三种情况，谁先出现处理谁：
     // 1) 一个可编辑的聊天输入框 —— 我们填入自定义话术并发送；
-    // 2) 一个"已向BOSS发送消息"确认框 —— BOSS 已经用你在官方设置里配置的
+    // 2) 一个"开聊提醒"二级确认框（新版页面）—— 先点确认，再回到 1/3 等待；
+    // 3) 一个"已向BOSS发送消息"确认框 —— BOSS 已经用你在官方设置里配置的
     //    默认招呼语直接发出去了。此时若配置了自定义话术，会尝试点"继续沟通"
     //    打开聊天面板，把自定义话术作为第二条消息补发（默认招呼语无法阻止或
     //    替换，这是平台机制）；补发失败则仅确认弹窗、继续下一个职位。
-    const outcome = await waitFor(() => {
+    let outcome = await waitFor(() => {
       const input = queryFirstVisible(document, SEL.chatInput);
       if (input) return { type: 'input', input };
+      const remindBtn = findChatRemindDialogButton();
+      if (remindBtn) return { type: 'chat-remind', remindBtn };
       const dialog = findAutoSentDialogButtons();
       if (dialog) return { type: 'auto-sent', dialog };
       return null;
     }, { timeout: 6000 });
+
+    if (outcome && outcome.type === 'chat-remind') {
+      await humanClick(outcome.remindBtn);
+      outcome = await waitFor(() => {
+        const input = queryFirstVisible(document, SEL.chatInput);
+        if (input) return { type: 'input', input };
+        const dialog = findAutoSentDialogButtons();
+        if (dialog) return { type: 'auto-sent', dialog };
+        return null;
+      }, { timeout: 6000 });
+      if (!outcome) {
+        return {
+          ok: false,
+          reason: state.stopRequested
+            ? '任务已停止'
+            : '已确认"开聊提醒"，但之后未出现聊天输入框或发送确认弹窗（页面结构可能已变化）'
+        };
+      }
+    }
 
     if (!outcome) {
       return {
@@ -797,6 +955,16 @@
         }
       });
       log(`第 ${batch} 批：已加载 ${freshCards.length} 个职位，其中待处理 ${newOnes.length} 个`);
+      // 每批刷新一次接口数据（搜索/翻页/滚动加载后 Vue jobList 会变化）
+      await refreshJobDataMap();
+      if (batch === 1) {
+        log(
+          jobDataMap.size > 0
+            ? `开聊接口数据可用（${jobDataMap.size} 个职位），优先走接口投递`
+            : '未能获取职位接口数据，将使用页面按钮路线（老版页面属正常；新版页面请刷新后重试）',
+          jobDataMap.size > 0 ? 'info' : 'warn'
+        );
+      }
       let chattedCount = 0;
       let noTitleCount = 0;
       let seenCount = 0;
@@ -854,24 +1022,30 @@
         // 抛异常"这类偶发性技术故障不会标记为已处理，这样下次运行时会重试，
         // 而不是因为一次页面加载慢就把这个岗位永久拉黑。
         try {
-          const opened = await openChatForCard(card);
-          if (!opened) {
-            state.errorCount += 1;
-            log(`《${info.title}》@${info.company}：未找到打招呼按钮，跳过（下次会重试）`, 'warn');
-            continue;
-          }
-
-          const result = await sendGreeting(cfg.greeting);
+          const result = await deliverJob(card, info, cfg);
           if (result.ok) {
             state.appliedCount += 1;
             const note = result.appendedGreeting
               ? '（BOSS 已发默认招呼语，自定义话术已作为第二条消息补发）'
               : result.usedDefaultGreeting
-                ? '（该职位使用了 BOSS 自带的默认招呼语，未能填入自定义话术，可在 BOSS「消息通知-设置招呼语」里修改默认文案）'
+                ? result.chatRemind
+                  ? '（开聊接口成功，BOSS 已发默认招呼语）'
+                  : '（该职位使用了 BOSS 自带的默认招呼语，未能填入自定义话术，可在 BOSS「消息通知-设置招呼语」里修改默认文案）'
                 : '';
             log(`已投递《${info.title}》@${info.company}（${info.salary}）${note}`, 'success');
             seen.add(info.jobId);
             await markSeen(info.jobId);
+          } else if (result.alreadyChatted) {
+            // 接口显示已沟通过：按已沟通处理，不再计入异常，也不重复投递
+            seen.add(info.jobId);
+            await markSeen(info.jobId);
+            log(`《${info.title}》@${info.company}：${result.reason}，按已沟通跳过`);
+          } else if (result.limited) {
+            // 平台限制/风控：停止整个任务，避免继续请求加重风控
+            state.errorCount += 1;
+            log(`《${info.title}》@${info.company}：${result.reason}（疑似平台限制，任务自动停止）`, 'error');
+            state.stopRequested = true;
+            return;
           } else {
             if (!state.stopRequested) state.errorCount += 1;
             log(`《${info.title}》@${info.company}：${result.reason}（下次会重试）`, 'error');

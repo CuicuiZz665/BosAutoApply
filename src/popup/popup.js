@@ -257,7 +257,30 @@ async function init() {
           return JSON.stringify(out, null, 2);
         }
       });
-      const text = res.result || '（无返回结果）';
+      let text = res.result || '（无返回结果）';
+      // 附带主世界 jobList 探测：开聊接口路线依赖页面 Vue 实例里的职位数组，
+      // 隔离世界读不到 __vue__，需 world:'MAIN' 单独执行一次
+      try {
+        const [jl] = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          world: 'MAIN',
+          func: () => {
+            const main = document.querySelector('.page-jobs-main');
+            const vm = main && main.__vue__;
+            const list = vm && (vm.jobList || (vm.$data && vm.$data.jobList));
+            return Array.isArray(list) ? list.length : -1;
+          }
+        });
+        const n = jl && typeof jl.result === 'number' ? jl.result : -1;
+        if (text.startsWith('{')) {
+          const obj = JSON.parse(text);
+          obj.vueJobList =
+            n >= 0 ? `${n} 条（开聊接口路线可用）` : '未找到（页面可能已改版，接口路线不可用，只能走页面按钮）';
+          text = JSON.stringify(obj, null, 2);
+        }
+      } catch (_e) {
+        /* 主世界探测失败不影响主诊断结果 */
+      }
       els.diagnoseResult.textContent = text;
       let copied = false;
       try {

@@ -36,6 +36,16 @@ const BOSS_SELECTORS = {
   // 卡片上直接可点击的"打招呼/立即沟通"按钮（部分列表样式会直接展示）
   cardChatButton: ['.btn-startchat', '.start-chat-btn'],
 
+  // 新版 /web/geek/jobs 页：点击卡片后右侧展开的职位详情抽屉，
+  // "立即沟通"按钮（a.op-btn-chat）在抽屉里而不在卡片上
+  jobDetailDrawer: ['.job-detail-container', '.job-detail-box'],
+  drawerChatButton: ['a.op-btn-chat', '.op-btn-chat'],
+
+  // 新版页面点"立即沟通"后先弹的二级确认框（标题"开聊提醒"），
+  // 点确认后 BOSS 才真正建立会话并发送默认招呼语
+  chatRemindDialogTitleHints: ['开聊提醒'],
+  chatRemindDialogConfirmTexts: ['开聊', '继续沟通', '确定', '确认'],
+
   // 翻页：下一页按钮
   nextPageButton: ['.options-pages a.ui-icon-arrow-right:not(.disabled)', '.next-page:not(.disabled)'],
 

@@ -67,6 +67,72 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
 
+    // content script 的隔离世界读不到页面 JS 挂在 DOM 上的 Vue 实例（__vue__），
+    // 这里用 chrome.scripting 切到页面主世界执行，把职位列表的关键字段取回来。
+    // 新版 /web/geek/jobs 页的开聊走接口（见 content.js），依赖这些字段。
+    if (message.type === 'BA_GET_JOBLIST') {
+      chrome.scripting
+        .executeScript({
+          target: { tabId: sender.tab.id },
+          world: 'MAIN',
+          func: () => {
+            const slim = (j) => ({
+              securityId: j.securityId || j.securityID || '',
+              encryptJobId: j.encryptJobId || j.jobId || '',
+              lid: j.lid || '',
+              jobName: j.jobName || '',
+              brandName: j.brandName || ''
+            });
+            const isJob = (j) =>
+              j && typeof j === 'object' && !!(j.securityId || j.securityID) && !!(j.encryptJobId || j.jobId);
+            // 首选：已知列表容器（新版搜索页职位数组挂在 .page-jobs-main 的 Vue 实例上）
+            const main = document.querySelector('.page-jobs-main');
+            const vm = main && main.__vue__;
+            const direct = vm && (vm.jobList || (vm.$data && vm.$data.jobList));
+            if (Array.isArray(direct) && direct.length > 0) {
+              return direct.filter(isJob).map(slim);
+            }
+            // 兜底：扫描页面上所有 Vue 实例，找元素齐备 securityId+encryptJobId 的数组
+            for (const el of document.querySelectorAll('*')) {
+              const v = el.__vue__;
+              if (!v || !v.$data) continue;
+              const queue = [v.$data];
+              const seen = new Set();
+              let steps = 0;
+              while (queue.length && steps < 300) {
+                steps += 1;
+                const cur = queue.shift();
+                if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
+                seen.add(cur);
+                for (const val of Object.values(cur)) {
+                  if (Array.isArray(val) && val.length > 0 && val.some(isJob)) {
+                    return val.filter(isJob).map(slim);
+                  }
+                  if (val && typeof val === 'object' && !Array.isArray(val)) queue.push(val);
+                }
+              }
+            }
+            return null;
+          }
+        })
+        .then((frames) => {
+          try {
+            const result = frames && frames[0] ? frames[0].result : null;
+            sendResponse(Array.isArray(result) ? result : null);
+          } catch (_e) {
+            // 调用方（页面）可能已被关闭，端口断开属正常，忽略
+          }
+        })
+        .catch(() => {
+          try {
+            sendResponse(null);
+          } catch (_e) {
+            /* 同上 */
+          }
+        });
+      return true; // 异步响应
+    }
+
     if (message.type === 'BA_GET_LATEST_STATE') {
       chrome.storage.local
         .get('ba_latest_state')
