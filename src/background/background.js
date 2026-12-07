@@ -90,7 +90,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const vm = main && main.__vue__;
             const direct = vm && (vm.jobList || (vm.$data && vm.$data.jobList));
             if (Array.isArray(direct) && direct.length > 0) {
-              return direct.filter(isJob).map(slim);
+              const matched = direct.filter(isJob);
+              if (matched.length > 0) return matched.map(slim);
             }
             // 兜底：扫描页面上所有 Vue 实例，找元素齐备 securityId+encryptJobId 的数组
             for (const el of document.querySelectorAll('*')) {
@@ -112,6 +113,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 }
               }
             }
+            // 兜底2：Vue 实例读不到（页面改版/框架更换）时，从页面上所有
+            // 聊天入口链接（href 指向 /web/geek/fchat?securityId=..&jobId=..）
+            // 直接解析开聊接口参数——链接本身就携带接口所需的全部字段
+            const fromAnchors = [];
+            for (const a of document.querySelectorAll('a[href*="/web/geek/fchat"]')) {
+              try {
+                const u = new URL(a.getAttribute('href') || '', location.href);
+                const securityId = u.searchParams.get('securityId') || '';
+                const jobId = u.searchParams.get('jobId') || '';
+                if (securityId && jobId) {
+                  fromAnchors.push({
+                    securityId,
+                    encryptJobId: jobId,
+                    lid: u.searchParams.get('lid') || '',
+                    jobName: '',
+                    brandName: ''
+                  });
+                }
+              } catch (_e) {
+                /* href 异常的链接跳过 */
+              }
+            }
+            if (fromAnchors.length > 0) return fromAnchors;
             return null;
           }
         })

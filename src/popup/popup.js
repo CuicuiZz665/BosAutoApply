@@ -259,23 +259,55 @@ async function init() {
       });
       let text = res.result || '（无返回结果）';
       // 附带主世界 jobList 探测：开聊接口路线依赖页面 Vue 实例里的职位数组，
-      // 隔离世界读不到 __vue__，需 world:'MAIN' 单独执行一次
+      // 隔离世界读不到 __vue__，需 world:'MAIN' 单独执行一次，同时校验卡片实际匹配率
       try {
         const [jl] = await chrome.scripting.executeScript({
           target: { tabId: tab.id },
           world: 'MAIN',
           func: () => {
+            const isJob = (j) =>
+              j && typeof j === 'object' && !!(j.securityId || j.securityID) && !!(j.encryptJobId || j.jobId);
             const main = document.querySelector('.page-jobs-main');
             const vm = main && main.__vue__;
             const list = vm && (vm.jobList || (vm.$data && vm.$data.jobList));
-            return Array.isArray(list) ? list.length : -1;
+            if (!Array.isArray(list)) return null;
+            const valid = list.filter(isJob);
+            const idSet = new Set(valid.map((j) => j.encryptJobId || j.jobId));
+            const cards = Array.from(
+              document.querySelectorAll('.job-card-wrapper, .job-card-box, .job-primary')
+            );
+            let matchedCards = 0;
+            let tildeIds = 0;
+            let unmatchedSample = null;
+            for (const card of cards) {
+              const link = card.querySelector('a[href*="/job_detail/"]');
+              const href = link ? link.getAttribute('href') || '' : '';
+              const m = href.match(/job_detail\/([^/.?#]+)\.html/);
+              let id = m ? m[1] : '';
+              try {
+                id = decodeURIComponent(id);
+              } catch (_e) {
+                /* 保留原始值 */
+              }
+              if (id.includes('~')) tildeIds += 1;
+              if (id && idSet.has(id)) {
+                matchedCards += 1;
+              } else if (!unmatchedSample) {
+                unmatchedSample = href || '(no job_detail link)';
+              }
+            }
+            return { total: list.length, valid: valid.length, cards: cards.length, matchedCards, tildeIds, unmatchedSample };
           }
         });
-        const n = jl && typeof jl.result === 'number' ? jl.result : -1;
+        const info = jl && jl.result;
         if (text.startsWith('{')) {
           const obj = JSON.parse(text);
-          obj.vueJobList =
-            n >= 0 ? `${n} 条（开聊接口路线可用）` : '未找到（页面可能已改版，接口路线不可用，只能走页面按钮）';
+          if (info) {
+            obj.vueJobList = `${info.total} 条（有效 ${info.valid} 条，卡片匹配 ${info.matchedCards}/${info.cards}，含 ~ ID ${info.tildeIds} 条）`;
+            if (info.unmatchedSample) obj.unmatchedCardHref = info.unmatchedSample;
+          } else {
+            obj.vueJobList = '未找到（页面可能已改版，接口路线不可用，只能走页面按钮）';
+          }
           text = JSON.stringify(obj, null, 2);
         }
       } catch (_e) {

@@ -11,7 +11,10 @@
 //   是否被用户点了"停止"，保证可以及时中断。
 
 (function () {
-  const SEL = window.__BOSS_SELECTORS__ || (typeof BOSS_SELECTORS !== 'undefined' ? BOSS_SELECTORS : null);
+  const SEL =
+    (typeof window !== 'undefined' && window.__BOSS_SELECTORS__) ||
+    (typeof BOSS_SELECTORS !== 'undefined' ? BOSS_SELECTORS : null) ||
+    (typeof require === 'function' ? require('../shared/selectors.js') : null);
   const MATCH = typeof matchJob !== 'undefined' ? matchJob : null;
   const PARSE_SALARY = typeof parseSalaryRange !== 'undefined' ? parseSalaryRange : null;
 
@@ -523,27 +526,89 @@
     return false;
   }
 
-  async function openChatForCard(card) {
-    // 优先尝试卡片上直接可见的"打招呼/立即沟通"按钮
-    let chatBtn = queryFirst(card, SEL.cardChatButton) || findByText(card, 'button, a, span', ['打招呼', '立即沟通', '沟通']);
+  // ---- 防整页跳转：任务运行期间锁定在职位搜索页 ----
+  // 新版页面把"立即沟通/继续沟通"做成了指向消息页 /web/geek/fchat 的真实链接，
+  // 一旦点下去整页跳转，content script 随页面销毁，任务无声中断（表现为
+  // "打完招呼就跳到消息页了"）。这里在捕获阶段拦截一切会离开 /web/geek/job*
+  // 的锚点默认导航：只取消默认行为，不阻断事件传播——页面自身的点击监听器
+  // （比如弹出页内聊天抽屉）照常执行，投递流程不受影响。
+  // 任务结束/停止后立即卸载，不影响用户正常浏览。
+  let navGuardHandler = null;
 
-    if (!chatBtn) {
-      // 退而求其次：点击卡片本身，唤出详情面板，再在详情面板里找按钮。
-      // 新版 /web/geek/jobs 页："立即沟通"在右侧详情抽屉里（a.op-btn-chat），
-      // 优先在抽屉范围内找，避免全文档搜索点到无关元素（比如列表里已沟通
-      // 卡片上的"继续沟通"文案）。
-      await humanClick(card);
-      await sleep(randomDelay(400, 800));
-      const drawer = queryFirst(document, SEL.jobDetailDrawer);
-      chatBtn =
-        (drawer && (queryFirst(drawer, SEL.drawerChatButton) || findByText(drawer, 'button, a, span', ['打招呼', '立即沟通']))) ||
-        findByText(document, 'button, a, span', ['打招呼', '立即沟通']);
+  // 解析元素（或其最近锚点祖先）的跳转目标；非跳转链接（javascript:/# 等）返回 null
+  function resolvedHref(el) {
+    const anchor = el && el.closest ? el.closest('a[href]') : null;
+    if (!anchor) return null;
+    const raw = (anchor.getAttribute('href') || '').trim();
+    if (!raw || raw.startsWith('#') || /^(javascript|mailto|tel|data|blob):/i.test(raw)) return null;
+    try {
+      return new URL(raw, window.location.href);
+    } catch (_e) {
+      return null;
     }
+  }
 
-    if (!chatBtn) return false;
+  // 目标是否会让整页离开职位搜索页（跨站一律拦；站内只放行 /web/geek/job*，
+  // 前缀匹配同时覆盖旧版 /job 与新版 /jobs 两个路径）
+  function wouldLeaveJobPage(url) {
+    if (url.origin !== window.location.origin) return true;
+    return !url.pathname.startsWith('/web/geek/job');
+  }
 
-    await humanClick(chatBtn);
-    return true;
+  function installNavGuard() {
+    if (navGuardHandler) return;
+    let blockedCount = 0;
+    navGuardHandler = (e) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const dest = resolvedHref(e.target);
+      if (!dest || !wouldLeaveJobPage(dest)) return;
+      e.preventDefault();
+      blockedCount += 1;
+      if (blockedCount <= 3) {
+        log(`已拦截离开职位页的跳转（${dest.pathname}），保持在职位搜索页继续投递`, 'warn');
+      }
+    };
+    document.addEventListener('click', navGuardHandler, true);
+  }
+
+  function removeNavGuard() {
+    if (!navGuardHandler) return;
+    document.removeEventListener('click', navGuardHandler, true);
+    navGuardHandler = null;
+  }
+
+  // 只找不点：定位当前卡片的"立即沟通"入口（先卡片本身，必要时点开右侧
+  // 详情抽屉再找）。把"查找"与"点击"拆开，是因为调用方常要先从链接 href
+  // 解析开聊接口参数直接走接口（不产生任何点击/跳转），实在不行才回退点击。
+  // 返回按钮元素 / 'already-chatted' / null（未找到）。
+  async function findChatButtonForCard(card) {
+    const checkAlreadyChatted = (btn) => {
+      const btnText = (btn.textContent || '').trim();
+      return SEL.alreadyChattedTextHints.some((hint) => btnText.includes(hint)) ? 'already-chatted' : btn;
+    };
+
+    // 优先尝试卡片上直接可见的"打招呼/立即沟通"按钮
+    const cardBtn = queryFirstVisible(card, SEL.cardChatButton) || findByText(card, 'button, a, span', ['打招呼', '立即沟通', '沟通']);
+    if (cardBtn) return checkAlreadyChatted(cardBtn);
+
+    // 退而求其次：点击卡片本身，唤出详情面板，再在详情面板里找按钮。
+    // 新版 /web/geek/jobs 页："立即沟通"在右侧详情抽屉里（a.op-btn-chat），
+    // 优先在抽屉范围内找，避免全文档搜索点到无关元素（比如列表里已沟通
+    // 卡片上的"继续沟通"文案）。
+    await humanClick(card);
+    await sleep(randomDelay(400, 800));
+    const drawerBtn = await waitFor(() => {
+      const drawer = queryFirst(document, SEL.jobDetailDrawer);
+      if (drawer) {
+        const btn =
+          queryFirstVisible(drawer, SEL.drawerChatButton) ||
+          findByText(drawer, 'button, a, span', ['打招呼', '立即沟通']);
+        if (btn) return btn;
+      }
+      return findByText(document, 'button, a, span', ['打招呼', '立即沟通']);
+    }, { timeout: 3000 });
+    if (!drawerBtn) return null;
+    return checkAlreadyChatted(drawerBtn);
   }
 
   // 找出"自身持有指定文字且当前可见"的元素（用于弹窗标题/按钮的精确判定）。
@@ -559,19 +624,59 @@
     });
   }
 
+  const DIALOG_CONTAINER_SEL =
+    '.dialog-container, .dialog-wrap, .dialog-box, .boss-popup__wrapper, .boss-layer__wrapper, .greet-boss-dialog, [role="dialog"]';
+
+  function lowestCommonAncestor(a, b) {
+    const ancestors = new Set();
+    let cur = a;
+    while (cur && cur.nodeType === 1) {
+      ancestors.add(cur);
+      cur = cur.parentElement;
+    }
+    cur = b;
+    while (cur && cur.nodeType === 1) {
+      if (ancestors.has(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
   // 通用"标题 + 按钮组"弹窗查找：标题文字必须是某个可见元素自身持有的文本，
-  // 按钮必须与标题同处一个子树（互相包含）且不在职位卡片里。
+  // 按钮必须与标题位于同一个弹窗容器（或体量不超过 500 字的公共祖先）内，
+  // 且都不在职位卡片里。兼容标准 header+footer 兄弟结构的弹窗。
   // buttonTextGroups 是多组候选文案，返回与各组对应的按钮数组（可含 null）。
   function findDialogWithButtons(titleHints, buttonTextGroups) {
-    const hintEls = findVisibleWithOwnText('div, span, p', titleHints);
+    const cardSel = (SEL.jobCard || []).join(',');
+    const listSel = (SEL.jobListContainer || []).join(',');
+    const hintEls = findVisibleWithOwnText('div, span, p, h1, h2, h3, h4, h5', titleHints).filter(
+      (h) => !(cardSel && h.closest(cardSel))
+    );
     if (hintEls.length === 0) return null;
 
-    const cardSel = (SEL.jobCard || []).join(',');
-    const inSameDialog = (btn) => hintEls.some((h) => h === btn || h.contains(btn) || btn.contains(h));
-    const pick = (texts) =>
-      findVisibleWithOwnText('button, span, a, div', texts).find(
+    const inSameDialog = (btn) =>
+      hintEls.some((h) => {
+        if (h === btn || h.contains(btn) || btn.contains(h)) return true;
+        const container = h.closest(DIALOG_CONTAINER_SEL);
+        if (container && container.contains(btn)) return true;
+        const lca = lowestCommonAncestor(h, btn);
+        if (!lca || lca === document.body || lca === document.documentElement) return false;
+        if (listSel && lca.matches(listSel)) return false;
+        const textLen = (lca.textContent || '').trim().length;
+        return textLen > 0 && textLen <= 500;
+      });
+    const pick = (texts) => {
+      const candidates = findVisibleWithOwnText('button, a, span, div', texts).filter(
         (btn) => inSameDialog(btn) && !(cardSel && btn.closest(cardSel))
-      ) || null;
+      );
+      if (candidates.length === 0) return null;
+      // 过滤掉包住按钮的外层 footer 容器，只留最内层匹配项
+      const leaves = candidates.filter((el) => !candidates.some((other) => other !== el && el.contains(other)));
+      const pool = leaves.length > 0 ? leaves : candidates;
+      const chosen = pool.find((el) => texts.some((t) => (el.textContent || '').trim() === t)) || pool[0];
+      const clickable = chosen.closest('button, a');
+      return clickable && inSameDialog(clickable) ? clickable : chosen;
+    };
 
     const buttons = buttonTextGroups.map(pick);
     if (buttons.every((b) => !b)) return null;
@@ -682,12 +787,38 @@
     return m ? decodeURIComponent(m[1]) : '';
   }
 
-  // 卡片上职位详情链接形如 /job_detail/<encryptJobId>.html，用它对齐 Vue jobList
+  // 卡片上职位详情链接形如 /job_detail/<encryptJobId>.html，用它对齐 Vue jobList。
+  // 注意：BOSS 的 encryptJobId 常包含波浪号 ~（如 ...FFo~），正则不能只写 [a-zA-Z0-9_-]，
+  // 否则含 ~ 的职位会匹配失败并退回到不稳定的 DOM 点击路线。
   function encryptJobIdFromCard(card) {
     const link = card.querySelector('a[href*="/job_detail/"]');
     if (!link) return '';
-    const m = (link.getAttribute('href') || '').match(/job_detail\/([a-zA-Z0-9_-]+)\.html/);
-    return m ? m[1] : '';
+    const href = link.getAttribute('href') || '';
+    const m = href.match(/job_detail\/([^/.?#]+)\.html/);
+    if (!m) return '';
+    try {
+      return decodeURIComponent(m[1]);
+    } catch (_e) {
+      return m[1];
+    }
+  }
+
+  // 先按 encryptJobId 精确匹配；若 href 结构异常导致未命中，
+  // 兜底按（职位名 + 公司名）在当前接口列表里做唯一匹配，避免误投同名岗位。
+  function lookupJobData(encryptId, info) {
+    if (encryptId && jobDataMap.has(encryptId)) {
+      return jobDataMap.get(encryptId);
+    }
+    if (info && info.title && info.company) {
+      const matches = [];
+      for (const item of jobDataMap.values()) {
+        if (item.jobName === info.title && item.brandName === info.company) {
+          matches.push(item);
+        }
+      }
+      if (matches.length === 1) return matches[0];
+    }
+    return null;
   }
 
   async function refreshJobDataMap() {
@@ -759,22 +890,55 @@
     return { ok: false, reason: message || `开聊接口返回 code=${data && data.code}` };
   }
 
-  // 统一投递入口：优先开聊接口，Vue 数据不可用时回退 DOM 点击路线
+  // "立即沟通/继续沟通"链接的 href 形如 /web/geek/fchat?securityId=..&jobId=..&lid=..，
+  // 恰好就是开聊接口所需的全部参数——Vue jobList 读不到时，这是第二个接口数据源：
+  // 直接解析链接调接口完成开聊，全程零点击，天然不会触发整页跳转。
+  function chatParamsFromAnchor(el) {
+    const url = resolvedHref(el);
+    if (!url) return null;
+    const securityId = url.searchParams.get('securityId') || url.searchParams.get('securityID') || '';
+    const jobId = url.searchParams.get('jobId') || url.searchParams.get('encryptJobId') || '';
+    if (!securityId || !jobId) return null;
+    return { securityId, encryptJobId: jobId, lid: url.searchParams.get('lid') || '', jobName: '', brandName: '' };
+  }
+
+  // 统一投递入口：优先开聊接口（Vue 数据 → 沟通链接参数），都不可用才回退
+  // DOM 点击路线；点击路线全程有防跳转守卫兜底
   async function deliverJob(card, info, cfg) {
     const encryptId = encryptJobIdFromCard(card);
-    let jobData = encryptId ? jobDataMap.get(encryptId) || null : null;
+    let jobData = lookupJobData(encryptId, info);
     if (!jobData) {
       await refreshJobDataMap();
-      jobData = encryptId ? jobDataMap.get(encryptId) || null : null;
+      jobData = lookupJobData(encryptId, info);
     }
     if (jobData) {
       return startChatViaApi(jobData);
     }
 
-    const opened = await openChatForCard(card);
-    if (!opened) {
+    log(
+      `《${info.title}》@${info.company} 未匹配到开聊接口数据（id=${encryptId || '空'}，接口池 ${jobDataMap.size} 条），改从沟通按钮提取接口参数`,
+      'warn'
+    );
+    const chatBtn = await findChatButtonForCard(card);
+    if (!chatBtn) {
       return { ok: false, reason: '未找到打招呼按钮，且开聊接口数据不可用（请确认在职位搜索结果页运行）' };
     }
+    if (chatBtn === 'already-chatted') {
+      return { ok: false, alreadyChatted: true, reason: '右侧详情页显示已沟通过' };
+    }
+
+    // 沟通按钮本身是 fchat 链接时，链接里就带着开聊接口参数：直接调接口，
+    // 不点击链接（新版页面点它会整页跳到消息页，任务随页面销毁中断）
+    const anchorParams = chatParamsFromAnchor(chatBtn);
+    if (anchorParams) {
+      const viaAnchor = await startChatViaApi(anchorParams);
+      if (viaAnchor.ok || viaAnchor.alreadyChatted || viaAnchor.limited) {
+        return viaAnchor;
+      }
+      log(`从沟通链接发起开聊未成功（${viaAnchor.reason}），回退页面按钮路线`, 'warn');
+    }
+
+    await humanClick(chatBtn);
     return sendGreeting(cfg.greeting);
   }
 
@@ -825,9 +989,16 @@
     }
 
     if (outcome.type === 'auto-sent') {
+      // 默认招呼语已由 BOSS 真实发出（弹窗确认过）。此前配置了自定义话术时
+      // 会点"继续沟通"打开聊天面板补发第二条，但新版页面的"继续沟通"是指向
+      // 消息页 /web/geek/fchat 的真实链接，点下去整页跳转、任务随页面销毁中断。
+      // 现在只在"继续沟通"不是跳转链接（javascript:; 等页内按钮）时才补发；
+      // 否则一律留在本页，继续处理下一个职位。
       let appended = false;
-      if (greetingText && outcome.dialog.continueBtn) {
-        await humanClick(outcome.dialog.continueBtn);
+      const continueBtn = outcome.dialog.continueBtn;
+      const continueNavigates = !!resolvedHref(continueBtn);
+      if (greetingText && continueBtn && !continueNavigates) {
+        await humanClick(continueBtn);
         const input = await waitFor(() => queryFirstVisible(document, SEL.chatInput), { timeout: 5000 });
         if (input) {
           try {
@@ -838,19 +1009,25 @@
             appended = false;
           }
         }
-        if (!appended) {
-          // 补发失败：确认框可能还开着（点了"继续沟通"没打开面板），关掉它继续。
-          // 注意：默认招呼语本身已由 BOSS 真实发出（可见弹窗确认过），所以这不
-          // 算失败，仍计为已投递；只是自定义话术没能补上。
-          const dialogAgain = findAutoSentDialogButtons();
-          if (dialogAgain) {
-            const b = dialogAgain.stayBtn || dialogAgain.continueBtn;
-            if (b) await humanClick(b);
-          }
-        }
       } else {
-        const btn = outcome.dialog.stayBtn || outcome.dialog.continueBtn;
-        await humanClick(btn);
+        if (greetingText && continueBtn && continueNavigates) {
+          log('「继续沟通」会跳转消息页，已跳过补发自定义话术（BOSS 默认招呼语已发出，可在 BOSS「消息通知-设置招呼语」里修改默认文案）', 'warn');
+        }
+        if (outcome.dialog.stayBtn) {
+          await humanClick(outcome.dialog.stayBtn);
+        } else {
+          await closeChatPanel(); // 没有留在此页按钮：ESC/关闭图标兜底，绝不点会跳转的"继续沟通"
+        }
+      }
+      if (!appended && greetingText && continueBtn && !continueNavigates) {
+        // 补发失败：确认框可能还开着（点了"继续沟通"没打开面板），关掉它继续。
+        // 注意：默认招呼语本身已由 BOSS 真实发出（可见弹窗确认过），所以这不
+        // 算失败，仍计为已投递；只是自定义话术没能补上。
+        const dialogAgain = findAutoSentDialogButtons();
+        if (dialogAgain) {
+          if (dialogAgain.stayBtn) await humanClick(dialogAgain.stayBtn);
+          else await closeChatPanel();
+        }
       }
       return { ok: true, usedDefaultGreeting: !appended, appendedGreeting: appended };
     }
@@ -1100,89 +1277,113 @@
     state.errorCount = 0;
     state.log = [];
 
-    log('开始自动投递任务');
+    // 任务期间开启防跳转守卫：拦截一切会离开职位搜索页的整页跳转
+    // （点"立即沟通/继续沟通"后跳消息页会直接弄死任务），结束后卸载
+    installNavGuard();
+    log('开始自动投递任务（已开启防跳转保护，任务期间页面将锁定在职位搜索页）');
 
-    const seen = await loadSeenIds();
-    // 本次任务内已处理过的职位（含异常）。跨关键词共享：同一个职位在不同
-    // 关键词的搜索结果里重复出现时，靠它避免重复打开聊天框
-    const processedThisRun = new Set();
+    try {
+      const seen = await loadSeenIds();
+      // 本次任务内已处理过的职位（含异常）。跨关键词共享：同一个职位在不同
+      // 关键词的搜索结果里重复出现时，靠它避免重复打开聊天框
+      const processedThisRun = new Set();
 
-    // 关键词轮换：依次用每个关键词搜索并投递，直到达到全局上限或全部搜完。
-    // 留空关键词 = 不搜索，直接用当前页面已有的职位列表。
-    // 注意：搜索队列在任务启动时确定，运行中修改关键词只影响匹配过滤，
-    // 不会中途换搜（避免进度错乱），新队列下次任务生效。
-    const keywordList = (config.keywords || []).filter(Boolean);
-    if (keywordList.length > 0) {
-      // 打印解析后的关键词列表：若分割异常（如整串未拆开），在这里一眼可见
-      log(`共解析出 ${keywordList.length} 个关键词：${keywordList.join(' ｜ ')}`);
-    }
-
-    if (keywordList.length === 0) {
-      await applyAllFilters(state.config);
-      if (!state.stopRequested) {
-        await processCurrentListing(seen, processedThisRun);
+      // 关键词轮换：依次用每个关键词搜索并投递，直到达到全局上限或全部搜完。
+      // 留空关键词 = 不搜索，直接用当前页面已有的职位列表。
+      // 注意：搜索队列在任务启动时确定，运行中修改关键词只影响匹配过滤，
+      // 不会中途换搜（避免进度错乱），新队列下次任务生效。
+      const keywordList = (config.keywords || []).filter(Boolean);
+      if (keywordList.length > 0) {
+        // 打印解析后的关键词列表：若分割异常（如整串未拆开），在这里一眼可见
+        log(`共解析出 ${keywordList.length} 个关键词：${keywordList.join(' ｜ ')}`);
       }
-    } else {
-      for (let i = 0; i < keywordList.length; i++) {
-        if (!state.running || state.stopRequested || state.appliedCount >= (state.config.maxApplications || 20)) break;
 
-        log(`【关键词 ${i + 1}/${keywordList.length}】搜索「${keywordList[i]}」...`);
-        await performSearch(keywordList[i]);
-        if (state.stopRequested) break;
-
-        // 每个关键词都用实时配置设置筛选：运行中改的区域/行业/薪资等，
-        // 从下一个关键词开始即按新值应用
+      if (keywordList.length === 0) {
         await applyAllFilters(state.config);
-        if (state.stopRequested) break;
+        if (!state.stopRequested) {
+          await processCurrentListing(seen, processedThisRun);
+        }
+      } else {
+        for (let i = 0; i < keywordList.length; i++) {
+          if (!state.running || state.stopRequested || state.appliedCount >= (state.config.maxApplications || 20)) break;
 
-        await processCurrentListing(seen, processedThisRun);
+          log(`【关键词 ${i + 1}/${keywordList.length}】搜索「${keywordList[i]}」...`);
+          await performSearch(keywordList[i]);
+          if (state.stopRequested) break;
+
+          // 每个关键词都用实时配置设置筛选：运行中改的区域/行业/薪资等，
+          // 从下一个关键词开始即按新值应用
+          await applyAllFilters(state.config);
+          if (state.stopRequested) break;
+
+          await processCurrentListing(seen, processedThisRun);
+        }
       }
+    } finally {
+      state.running = false;
+      removeNavGuard();
+      log(`任务结束，共投递 ${state.appliedCount} 个职位，跳过 ${state.skippedCount} 个，${state.errorCount} 个异常`);
+      reportProgress();
     }
-
-    state.running = false;
-    log(`任务结束，共投递 ${state.appliedCount} 个职位，跳过 ${state.skippedCount} 个，${state.errorCount} 个异常`);
-    reportProgress();
   }
 
   // 设置热更新：任务运行中在 popup 里修改设置，storage 变更事件实时推到这里
   // （事件驱动，无轮询）。更新 state.config 后，下一个职位立即按新规则匹配；
   // 区域/行业/薪资等原生筛选从下一个关键词起按新值应用。
   // 关键词搜索队列属任务级计划，仍以启动时为准，避免中途换队导致进度错乱。
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !changes.ba_config || !state.running) return;
-    const next = changes.ba_config.newValue;
-    if (!next) return;
-    state.config = next;
-    log('检测到设置变更，已实时应用（排除/筛选/话术/节奏）；关键词搜索队列下次任务生效');
-  });
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes.ba_config || !state.running) return;
+      const next = changes.ba_config.newValue;
+      if (!next) return;
+      state.config = next;
+      log('检测到设置变更，已实时应用（排除/筛选/话术/节奏）；关键词搜索队列下次任务生效');
+    });
+  }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (message.type === 'BA_START') {
-      if (state.running) {
-        sendResponse({ ok: false, reason: '任务已在运行中' });
+  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message.type === 'BA_START') {
+        if (state.running) {
+          sendResponse({ ok: false, reason: '任务已在运行中' });
+          return true;
+        }
+        runAutomation(message.config);
+        sendResponse({ ok: true });
         return true;
       }
-      runAutomation(message.config);
-      sendResponse({ ok: true });
-      return true;
-    }
-    if (message.type === 'BA_STOP') {
-      state.stopRequested = true;
-      state.running = false;
-      log('收到停止指令，正在结束当前任务...', 'warn');
-      sendResponse({ ok: true });
-      return true;
-    }
-    if (message.type === 'BA_GET_STATE') {
-      sendResponse({
-        running: state.running,
-        appliedCount: state.appliedCount,
-        skippedCount: state.skippedCount,
-        errorCount: state.errorCount,
-        log: state.log.slice(-50)
-      });
-      return true;
-    }
-    return false;
-  });
+      if (message.type === 'BA_STOP') {
+        state.stopRequested = true;
+        state.running = false;
+        removeNavGuard(); // 立即解除防跳转锁定，把页面还给用户
+        log('收到停止指令，正在结束当前任务...', 'warn');
+        sendResponse({ ok: true });
+        return true;
+      }
+      if (message.type === 'BA_GET_STATE') {
+        sendResponse({
+          running: state.running,
+          appliedCount: state.appliedCount,
+          skippedCount: state.skippedCount,
+          errorCount: state.errorCount,
+          log: state.log.slice(-50)
+        });
+        return true;
+      }
+      return false;
+    });
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      encryptJobIdFromCard,
+      lookupJobData,
+      findDialogWithButtons,
+      chatParamsFromAnchor,
+      resolvedHref,
+      setJobDataMapForTest: (map) => {
+        jobDataMap = map;
+      }
+    };
+  }
 })();
