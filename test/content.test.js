@@ -6,6 +6,10 @@ const {
   findDialogWithButtons,
   chatParamsFromAnchor,
   resolvedHref,
+  wouldLeaveJobPage,
+  canAppendViaContinueBtn,
+  installNavGuard,
+  removeNavGuard,
   setJobDataMapForTest
 } = require('../src/content/content.js');
 
@@ -242,4 +246,87 @@ test('chatParamsFromAnchor returns null for links without usable params', () => 
   assert.equal(chatParamsFromAnchor(makeAnchor('javascript:;')), null);
   // fchat 链接但缺少 securityId/jobId
   assert.equal(chatParamsFromAnchor(makeAnchor('/web/geek/fchat?lid=only')), null);
+});
+
+test('wouldLeaveJobPage blocks fchat/offsite and allows job search pages', () => {
+  const u = (p) => new URL(p, 'https://www.zhipin.com/web/geek/job?query=ai');
+  // 消息页（新版"立即沟通/继续沟通"的跳转目标）必须拦
+  assert.equal(wouldLeaveJobPage(u('/web/geek/fchat?securityId=s1')), true);
+  // 职位搜索页内部路由（搜索 / 翻页）放行，旧版 /job 与新版 /jobs 都要过
+  assert.equal(wouldLeaveJobPage(u('/web/geek/job?query=ai&page=2')), false);
+  assert.equal(wouldLeaveJobPage(u('/web/geek/jobs?query=ai')), false);
+  // 跨站一律拦
+  assert.equal(wouldLeaveJobPage(new URL('https://example.com/web/geek/job')), true);
+});
+
+test('canAppendViaContinueBtn allows in-page buttons, blocks navigating links', () => {
+  // 页内按钮（javascript:; / 纯 button 无锚点祖先）→ 可安全点击补发
+  assert.equal(canAppendViaContinueBtn(makeAnchor('javascript:;')), true);
+  assert.equal(canAppendViaContinueBtn({ closest: () => null }), true);
+  // 指向消息页的真实链接（v0.2.3 跳转事故元凶）→ 禁止点击
+  assert.equal(canAppendViaContinueBtn(makeAnchor('/web/geek/fchat?securityId=s1&jobId=j1')), false);
+  assert.equal(canAppendViaContinueBtn(makeAnchor('https://www.zhipin.com/web/geek/fchat')), false);
+  // 按钮不存在 → 禁止
+  assert.equal(canAppendViaContinueBtn(null), false);
+});
+
+test('nav guard intercepts off-page clicks in capture phase and uninstalls cleanly', () => {
+  // log → reportProgress 依赖 chrome.runtime.sendMessage，桩掉即可
+  global.chrome = { runtime: { sendMessage: () => Promise.resolve() } };
+  const handlers = [];
+  const prevDocument = global.document;
+  global.document = {
+    addEventListener: (type, fn) => handlers.push({ type, fn }),
+    removeEventListener: (type, fn) => {
+      const i = handlers.findIndex((h) => h.type === type && h.fn === fn);
+      if (i >= 0) handlers.splice(i, 1);
+    }
+  };
+
+  installNavGuard();
+  assert.equal(handlers.length, 1);
+  assert.equal(handlers[0].type, 'click');
+  const guard = handlers[0].fn;
+
+  const makeEvent = (target) => ({
+    defaultPrevented: false,
+    button: 0,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    target,
+    preventDefault() {
+      this.defaultPrevented = true;
+    }
+  });
+
+  // 1) 点击落在 fchat 锚点内部的 span 上（closest 沿祖先链找到锚点）→ 拦截
+  const spanInFchatAnchor = {
+    closest: (sel) => (sel === 'a[href]' ? makeAnchor('/web/geek/fchat?securityId=s1&jobId=j1') : null)
+  };
+  const toFchat = makeEvent(spanInFchatAnchor);
+  guard(toFchat);
+  assert.equal(toFchat.defaultPrevented, true);
+
+  // 2) 职位页内部路由（翻页锚点）→ 放行，任务流程不受影响
+  const toNextPage = makeEvent(makeAnchor('/web/geek/job?query=ai&page=2'));
+  guard(toNextPage);
+  assert.equal(toNextPage.defaultPrevented, false);
+
+  // 3) javascript:; 页内按钮（老版弹窗）→ 放行
+  const jsBtn = makeEvent(makeAnchor('javascript:;'));
+  guard(jsBtn);
+  assert.equal(jsBtn.defaultPrevented, false);
+
+  // 4) 非锚点元素 → 不处理
+  const plain = makeEvent({ closest: () => null });
+  guard(plain);
+  assert.equal(plain.defaultPrevented, false);
+
+  // 5) 卸载后监听器已从 document 移除（真实点击不再经过守卫），把页面还给用户
+  removeNavGuard();
+  assert.equal(handlers.length, 0);
+
+  global.document = prevDocument;
 });

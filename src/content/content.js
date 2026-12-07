@@ -555,6 +555,12 @@
     return !url.pathname.startsWith('/web/geek/job');
   }
 
+  // "已向BOSS发送消息"弹窗里，"继续沟通"能否安全点击以补发自定义话术：
+  // 只有当它不是会整页跳转的真实链接（javascript:; / # 等页内按钮）时才可以。
+  function canAppendViaContinueBtn(continueBtn) {
+    return !!continueBtn && !resolvedHref(continueBtn);
+  }
+
   function installNavGuard() {
     if (navGuardHandler) return;
     let blockedCount = 0;
@@ -996,8 +1002,8 @@
       // 否则一律留在本页，继续处理下一个职位。
       let appended = false;
       const continueBtn = outcome.dialog.continueBtn;
-      const continueNavigates = !!resolvedHref(continueBtn);
-      if (greetingText && continueBtn && !continueNavigates) {
+      const canAppend = canAppendViaContinueBtn(continueBtn);
+      if (greetingText && canAppend) {
         await humanClick(continueBtn);
         const input = await waitFor(() => queryFirstVisible(document, SEL.chatInput), { timeout: 5000 });
         if (input) {
@@ -1010,7 +1016,7 @@
           }
         }
       } else {
-        if (greetingText && continueBtn && continueNavigates) {
+        if (greetingText && continueBtn && !canAppend) {
           log('「继续沟通」会跳转消息页，已跳过补发自定义话术（BOSS 默认招呼语已发出，可在 BOSS「消息通知-设置招呼语」里修改默认文案）', 'warn');
         }
         if (outcome.dialog.stayBtn) {
@@ -1019,7 +1025,7 @@
           await closeChatPanel(); // 没有留在此页按钮：ESC/关闭图标兜底，绝不点会跳转的"继续沟通"
         }
       }
-      if (!appended && greetingText && continueBtn && !continueNavigates) {
+      if (!appended && greetingText && canAppend) {
         // 补发失败：确认框可能还开着（点了"继续沟通"没打开面板），关掉它继续。
         // 注意：默认招呼语本身已由 BOSS 真实发出（可见弹窗确认过），所以这不
         // 算失败，仍计为已投递；只是自定义话术没能补上。
@@ -1381,6 +1387,10 @@
       findDialogWithButtons,
       chatParamsFromAnchor,
       resolvedHref,
+      wouldLeaveJobPage,
+      canAppendViaContinueBtn,
+      installNavGuard,
+      removeNavGuard,
       setJobDataMapForTest: (map) => {
         jobDataMap = map;
       }
