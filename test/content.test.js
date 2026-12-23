@@ -10,6 +10,8 @@ const {
   canAppendViaContinueBtn,
   installNavGuard,
   removeNavGuard,
+  buildJobListQuery,
+  jobListFromSearchResponse,
   setJobDataMapForTest
 } = require('../src/content/content.js');
 
@@ -329,4 +331,39 @@ test('nav guard intercepts off-page clicks in capture phase and uninstalls clean
   assert.equal(handlers.length, 0);
 
   global.document = prevDocument;
+});
+
+// ---- 搜索接口数据源（v0.2.4）----
+test('buildJobListQuery forwards page filters, strips tracking params, sets scene', () => {
+  const qs = buildJobListQuery('?query=产品经理&city=101010100&salary=406&degree=203&ka=search_list&securityId=x&lid=y');
+  assert.equal(qs.get('query'), '产品经理');
+  assert.equal(qs.get('city'), '101010100');
+  assert.equal(qs.get('salary'), '406');
+  assert.equal(qs.get('degree'), '203');
+  assert.equal(qs.get('scene'), '1');
+  // 追踪/会话参数不透传
+  assert.equal(qs.get('ka'), null);
+  assert.equal(qs.get('securityId'), null);
+  assert.equal(qs.get('lid'), null);
+});
+
+test('jobListFromSearchResponse keeps only jobs with securityId+encryptJobId', () => {
+  const list = jobListFromSearchResponse({
+    zpData: {
+      jobList: [
+        { securityId: 's1', encryptJobId: 'j1', jobName: '产品经理' },
+        { securityID: 's2', jobId: 'j2' }, // 字段名变体也接受
+        { encryptJobId: 'j3' }, // 缺 securityId → 丢弃
+        null // 脏数据 → 丢弃
+      ]
+    }
+  });
+  assert.equal(list.length, 2);
+  assert.equal(list[0].encryptJobId, 'j1');
+  assert.equal(list[1].securityID, 's2');
+
+  // 响应结构异常时安全返回空数组
+  assert.equal(jobListFromSearchResponse(null).length, 0);
+  assert.equal(jobListFromSearchResponse({ zpData: {} }).length, 0);
+  assert.equal(jobListFromSearchResponse({ zpData: { jobList: 'not-array' } }).length, 0);
 });

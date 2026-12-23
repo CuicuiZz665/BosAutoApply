@@ -827,6 +827,73 @@
     return null;
   }
 
+  // ---- 搜索接口路线（/wapi/zpgeek/search/joblist.json）----
+  // 第三数据源：Vue jobList 与沟通链接参数都拿不到时，直接请求页面自己用的
+  // 搜索列表接口。页面 URL 上带着当前搜索的全部条件（关键词/城市/筛选），
+  // 同名转发即可拿到与页面一致的 jobList（含 securityId/encryptJobId/lid）。
+  // 从页面上下文发起（credentials: include），Cookie/风控票据与页面自身请求
+  // 完全一致，不存在外置爬虫那种校验问题。
+  const SEARCH_JOBLIST_IGNORED_PARAMS = new Set(['securityId', 'lid', 'ka', 'source', 'enterMethod']);
+
+  // 把页面 URL 的查询串转成搜索接口的查询串：过滤追踪参数，补上场景值
+  function buildJobListQuery(search) {
+    const qs = new URLSearchParams();
+    for (const [k, v] of new URLSearchParams(search)) {
+      if (!k || SEARCH_JOBLIST_IGNORED_PARAMS.has(k)) continue;
+      qs.set(k, v);
+    }
+    qs.set('scene', '1');
+    return qs;
+  }
+
+  // 从接口响应里筛出元素齐备（securityId+encryptJobId）的职位数组
+  function jobListFromSearchResponse(data) {
+    const zpData = (data && data.zpData) || {};
+    const list = zpData.jobList || [];
+    if (!Array.isArray(list)) return [];
+    return list.filter((j) => j && (j.securityId || j.securityID) && (j.encryptJobId || j.jobId));
+  }
+
+  const slimJob = (j) => ({
+    securityId: j.securityId || j.securityID || '',
+    encryptJobId: j.encryptJobId || j.jobId || '',
+    lid: j.lid || '',
+    jobName: j.jobName || '',
+    brandName: j.brandName || ''
+  });
+
+  // 拉取当前搜索条件下的职位列表（最多 maxPages 页，页间留出节奏防风控）
+  async function fetchJobListViaSearchApi(maxPages = 2) {
+    const collected = [];
+    const qs = buildJobListQuery(window.location.search);
+    const pageSize = 30;
+    for (let page = 1; page <= maxPages; page += 1) {
+      if (state.stopRequested) break;
+      qs.set('page', String(page));
+      qs.set('pageSize', String(pageSize));
+      let data = null;
+      try {
+        const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+        const token = readCookie('bst');
+        if (token) headers.Zp_token = token;
+        const res = await fetch(`/wapi/zpgeek/search/joblist.json?${qs.toString()}`, {
+          credentials: 'include',
+          headers
+        });
+        data = await res.json().catch(() => null);
+        if (!res.ok) break; // HTTP 异常（风控/未登录等）：停止翻页，用已拿到的
+      } catch (_e) {
+        break;
+      }
+      const list = jobListFromSearchResponse(data);
+      if (list.length === 0) break;
+      collected.push(...list);
+      if (list.length < pageSize) break; // 不足一页 = 已到最后一页
+      await sleep(randomDelay(800, 1500));
+    }
+    return collected;
+  }
+
   async function refreshJobDataMap() {
     if (jobDataMapLoading) return jobDataMapLoading;
     jobDataMapLoading = (async () => {
@@ -835,6 +902,18 @@
         const next = new Map();
         for (const j of list || []) {
           if (j && j.encryptJobId && j.securityId) next.set(j.encryptJobId, j);
+        }
+        // Vue 数据拿不到时（页面改版后常见），改用搜索接口直接取数——
+        // 这正是"接口池 0 条 → 回退点击路线 → 整页跳转"事故链的源头
+        if (next.size === 0) {
+          const fromApi = await fetchJobListViaSearchApi();
+          for (const j of fromApi) {
+            const slim = slimJob(j);
+            if (slim.encryptJobId && slim.securityId) next.set(slim.encryptJobId, slim);
+          }
+          if (next.size > 0) {
+            log(`Vue 数据不可用，开聊接口数据改由搜索接口获取（${next.size} 个职位）`);
+          }
         }
         jobDataMap = next;
       } catch (_e) {
@@ -941,7 +1020,18 @@
       if (viaAnchor.ok || viaAnchor.alreadyChatted || viaAnchor.limited) {
         return viaAnchor;
       }
-      log(`从沟通链接发起开聊未成功（${viaAnchor.reason}），回退页面按钮路线`, 'warn');
+      log(`从沟通链接发起开聊未成功（${viaAnchor.reason}），尝试页面按钮路线`, 'warn');
+    }
+
+    // 点击硬闸门：沟通按钮是会整页跳转的真实链接（href 指向消息页等）且
+    // 接口路线也没走通时，宁可跳过这个职位，也绝不点它——新版页面的按钮
+    // 处理器里会用 location.href 直接跳转，那不受点击守卫拦截，一旦跳走
+    // 整个任务就随页面销毁中断。
+    if (resolvedHref(chatBtn)) {
+      return {
+        ok: false,
+        reason: '沟通按钮会整页跳转消息页且接口路线不可用，已跳过该职位保住任务（请把日志反馈给开发者）'
+      };
     }
 
     await humanClick(chatBtn);
@@ -967,6 +1057,10 @@
     }, { timeout: 6000 });
 
     if (outcome && outcome.type === 'chat-remind') {
+      // 确认按钮同样过闸门：会整页跳转的链接不点，保住任务不中断
+      if (resolvedHref(outcome.remindBtn)) {
+        return { ok: false, reason: '「开聊提醒」确认按钮会整页跳转消息页，已跳过该职位保住任务' };
+      }
       await humanClick(outcome.remindBtn);
       outcome = await waitFor(() => {
         const input = queryFirstVisible(document, SEL.chatInput);
@@ -1391,6 +1485,8 @@
       canAppendViaContinueBtn,
       installNavGuard,
       removeNavGuard,
+      buildJobListQuery,
+      jobListFromSearchResponse,
       setJobDataMapForTest: (map) => {
         jobDataMap = map;
       }
