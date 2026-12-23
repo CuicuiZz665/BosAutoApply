@@ -124,7 +124,7 @@ details.card > summary::-webkit-details-marker {
 
 details.card > summary::after {
   content: "";
-  margin-left: auto;
+  margin-left: 6px;
   width: 7px;
   height: 7px;
   border-right: 2px solid #9ca3af;
@@ -146,6 +146,26 @@ details.card > summary .sum-tip {
   font-weight: 400;
   color: #9ca3af;
   margin-left: 2px;
+}
+
+/* 右侧容器把徽章和箭头一起推到行尾；徽章为空时自动隐藏，布局不塌 */
+details.card > summary .sum-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+}
+
+.sum-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  background: rgba(0, 190, 164, 0.12);
+  color: #007d6c;
+}
+
+.sum-badge:empty {
+  display: none;
 }
 
 /* ---------- 表单 ---------- */
@@ -315,30 +335,6 @@ button.danger:disabled {
   font-weight: 600;
   color: #6b7280;
   margin-bottom: 6px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.log-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.mini-btn {
-  font-size: 11px;
-  font-weight: 500;
-  padding: 3px 9px;
-  border-radius: 6px;
-  border: 1px solid #d1d5db;
-  background: #fff;
-  color: #374151;
-  cursor: pointer;
-}
-
-.mini-btn:hover {
-  border-color: #00bea4;
-  color: #00a894;
 }
 
 .diagnose-result {
@@ -380,9 +376,44 @@ button.danger:disabled {
   color: #4ade80;
 }
 
+/* ---------- 底部维护工具 ---------- */
+
+.footer {
+  padding: 8px 12px 12px;
+}
+
+.footer-tools {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 1px solid #e5e7eb;
+}
+
+.tool-btn {
+  font-size: 11px;
+  color: #6b7280;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.tool-btn:hover {
+  color: #00a894;
+  background: rgba(0, 190, 164, 0.1);
+}
+
+.tool-sep {
+  color: #d1d5db;
+  font-size: 11px;
+}
+
 .notice {
   font-size: 10.5px;
   color: #9ca3af;
   line-height: 1.6;
-  margin: 8px 2px 0;
+  margin: 6px 2px 0;
 }

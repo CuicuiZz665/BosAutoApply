@@ -31,10 +31,35 @@ const els = {
   appliedCount: document.getElementById('applied-count'),
   skippedCount: document.getElementById('skipped-count'),
   errorCount: document.getElementById('error-count'),
-  logPanel: document.getElementById('log-panel')
+  logPanel: document.getElementById('log-panel'),
+  filterBadge: document.getElementById('filter-badge'),
+  excludeBadge: document.getElementById('exclude-badge'),
+  greetingBadge: document.getElementById('greeting-badge')
 };
 
 const DEFAULT_GREETING = '您好，我对这个岗位很感兴趣，我的经历和岗位要求比较契合，期待能和您聊聊，谢谢！';
+
+// 折叠分组徽章：配置默认收起后，让用户仍能一眼看到"里面设了东西"。
+// 筛选/排除显示已设置项数；话术与节奏只在偏离默认值时提示"已自定义"。
+// （薪资上下限任一填写算 1 项，与用户心智模型中的"期望薪资"是一件事对齐）
+function refreshGroupBadges() {
+  const filterCount =
+    (Number(els.salaryMin.value) > 0 || Number(els.salaryMax.value) > 0 ? 1 : 0) +
+    [els.districts, els.industries, els.companyScale, els.financeStage, els.jobType, els.experience, els.degree].filter(
+      (el) => el.value.trim()
+    ).length;
+  els.filterBadge.textContent = filterCount > 0 ? `${filterCount} 项已设` : '';
+
+  const excludeCount = [els.excludeKeywords, els.excludeCompanies].filter((el) => el.value.trim()).length;
+  els.excludeBadge.textContent = excludeCount > 0 ? `${excludeCount} 项已设` : '';
+
+  const customized =
+    els.greeting.value.trim() !== DEFAULT_GREETING ||
+    Number(els.maxApplications.value) !== 20 ||
+    Number(els.minDelay.value) !== 3 ||
+    Number(els.maxDelay.value) !== 8;
+  els.greetingBadge.textContent = customized ? '已自定义' : '';
+}
 
 function splitList(value) {
   // 支持混用的分隔符：半角/全角逗号、顿号、半角/全角分号
@@ -86,6 +111,8 @@ function writeConfigToForm(config) {
   els.maxApplications.value = config.maxApplications || 20;
   els.minDelay.value = (config.minDelayMs || 3000) / 1000;
   els.maxDelay.value = (config.maxDelayMs || 8000) / 1000;
+
+  refreshGroupBadges();
 }
 
 async function loadSavedConfig() {
@@ -103,6 +130,8 @@ async function getActiveJobTab() {
   return null;
 }
 
+let wasRunning = false;
+
 function renderState(state) {
   if (!state) return;
   els.appliedCount.textContent = state.appliedCount || 0;
@@ -114,6 +143,13 @@ function renderState(state) {
 
   els.statusBadge.textContent = state.running ? '运行中' : '未运行';
   els.statusBadge.className = 'badge ' + (state.running ? 'running' : 'idle');
+
+  // 刚进入运行态时收起全部配置分组，让视线聚焦统计与日志；
+  // 用户仍可手动展开改配置（storage.onChanged 热更新链路不受影响）
+  if (state.running && !wasRunning) {
+    document.querySelectorAll('details.card').forEach((d) => d.removeAttribute('open'));
+  }
+  wasRunning = !!state.running;
 
   els.logPanel.innerHTML = '';
   (state.log || []).forEach((entry) => {
@@ -331,6 +367,7 @@ async function init() {
   });
 
   els.form.addEventListener('change', async () => {
+    refreshGroupBadges();
     await saveConfig(readConfigFromForm());
   });
 }

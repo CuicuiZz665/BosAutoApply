@@ -59,9 +59,9 @@
         </div>
       </section>
 
-      <!-- 筛选条件：默认展开 -->
-      <details class="card" open>
-        <summary><span class="sum-icon">🎯</span>筛选条件<span class="sum-tip">留空 = 不限 / 保持页面设置</span></summary>
+      <!-- 筛选条件：默认收起，徽章显示已设置项数 -->
+      <details class="card">
+        <summary><span class="sum-icon">🎯</span>筛选条件<span class="sum-tip">留空 = 不限 / 保持页面设置</span><span class="sum-right"><span class="sum-badge" id="filter-badge"></span></span></summary>
         <div class="card-body">
           <div class="field">
             <label for="salaryMin">期望薪资 (K)</label>
@@ -130,7 +130,7 @@
 
       <!-- 排除条件：默认收起 -->
       <details class="card">
-        <summary><span class="sum-icon">🚫</span>排除条件<span class="sum-tip">命中即跳过，含职位描述</span></summary>
+        <summary><span class="sum-icon">🚫</span>排除条件<span class="sum-tip">命中即跳过，含职位描述</span><span class="sum-right"><span class="sum-badge" id="exclude-badge"></span></span></summary>
         <div class="card-body">
           <div class="field">
             <label for="excludeKeywords">排除关键词</label>
@@ -146,7 +146,7 @@
 
       <!-- 话术与节奏：默认收起 -->
       <details class="card">
-        <summary><span class="sum-icon">💬</span>话术与节奏<span class="sum-tip">话术、上限、操作间隔</span></summary>
+        <summary><span class="sum-icon">💬</span>话术与节奏<span class="sum-tip">话术、上限、操作间隔</span><span class="sum-right"><span class="sum-badge" id="greeting-badge"></span></span></summary>
         <div class="card-body">
           <div class="field">
             <label for="greeting">打招呼话术</label>
@@ -172,18 +172,21 @@
     </form>
 
     <section class="status">
-      <div class="log-title">
-        实时日志
-        <span class="log-actions">
-          <button type="button" id="clear-seen-btn" class="mini-btn" title="清空已投递/已跳过的职位记录，之后这些职位会被重新处理">🗑 清空记录</button>
-          <button type="button" id="diagnose-btn" class="mini-btn" title="检测 Boss 页面结构是否与插件选择器匹配，结果自动复制">📋 一键诊断</button>
-        </span>
-      </div>
+      <div class="log-title">实时日志</div>
       <div id="log-panel" class="log-panel"></div>
       <div id="diagnose-result" class="diagnose-result hidden"></div>
-      <p class="notice">自动化操作存在风控风险，请保持较长操作间隔、控制单次投递量。插件不会读取或上传你的账号、Cookie 等任何信息。</p>
     </section>
   </main>
+
+  <!-- 维护类工具弱化到面板底部，与主流程（配置 + 开始投递）分离 -->
+  <footer class="footer">
+    <div class="footer-tools">
+      <button type="button" id="clear-seen-btn" class="tool-btn" title="清空已投递/已跳过的职位记录，之后这些职位会被重新处理">🗑 清空记录</button>
+      <span class="tool-sep">·</span>
+      <button type="button" id="diagnose-btn" class="tool-btn" title="检测 Boss 页面结构是否与插件选择器匹配，结果自动复制">📋 一键诊断</button>
+    </div>
+    <p class="notice">自动化操作存在风控风险，请保持较长操作间隔、控制单次投递量。插件不会读取或上传你的账号、Cookie 等任何信息。</p>
+  </footer>
 
   <script src="popup.js"></script>
 </body>
