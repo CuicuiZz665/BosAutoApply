@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BOSS直聘自动投递助手",
-  "version": "0.4.8",
+  "version": "1.0",
   "description": "登录 BOSS 直聘后，自动搜索匹配职位、打招呼投递，任务结束后补发常用语第一条。",
   "permissions": [
     "storage",
