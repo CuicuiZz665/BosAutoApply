@@ -76,7 +76,9 @@ function matchJob(job, config) {
   const districts = (config.districts || []).filter(Boolean);
   if (districts.length > 0) {
     const area = (job.area || '').trim();
-    if (area && !districts.some((d) => area.includes(d))) {
+    // 只有卡片真的写到区一级（含 · 分隔，如"北京·朝阳区·太阳宫"）才做区县拦截；
+    // 仅城市级文字（"北京"）说明页面没给出区信息，放行交给原生筛选兜底
+    if (area && area.includes('·') && !districts.some((d) => area.includes(d))) {
       return { matched: false, reason: `区域不符（职位在 ${area}）` };
     }
   }

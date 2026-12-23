@@ -102,3 +102,9 @@ test('any-mode (default) still matches on any single keyword', () => {
   const { matched } = matchJob(job, { keywords: ['产品', '硬件'] });
   assert.equal(matched, true);
 });
+
+test('district filter passes city-level-only area text (no district info)', () => {
+  const job = { title: '产品经理', company: 'A公司', salary: '15-25K', area: '北京' };
+  const { matched } = matchJob(job, { keywords: ['产品'], districts: ['朝阳区'] });
+  assert.equal(matched, true);
+});

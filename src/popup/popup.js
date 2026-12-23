@@ -15,13 +15,16 @@ const els = {
   salaryMin: document.getElementById('salaryMin'),
   salaryMax: document.getElementById('salaryMax'),
   districts: document.getElementById('districts'),
+  loadDistrictsBtn: document.getElementById('load-districts-btn'),
+  districtChips: document.getElementById('district-chips'),
   industries: document.getElementById('industries'),
   companyScale: document.getElementById('companyScale'),
   financeStage: document.getElementById('financeStage'),
   jobType: document.getElementById('jobType'),
   experience: document.getElementById('experience'),
   degree: document.getElementById('degree'),
-  greeting: document.getElementById('greeting'),
+  followupPhrase: document.getElementById('followup-phrase'),
+  followupStatus: document.getElementById('followup-status'),
   maxApplications: document.getElementById('maxApplications'),
   minDelay: document.getElementById('minDelay'),
   maxDelay: document.getElementById('maxDelay'),
@@ -33,32 +36,28 @@ const els = {
   errorCount: document.getElementById('error-count'),
   logPanel: document.getElementById('log-panel'),
   filterBadge: document.getElementById('filter-badge'),
-  excludeBadge: document.getElementById('exclude-badge'),
-  greetingBadge: document.getElementById('greeting-badge')
+  rhythmBadge: document.getElementById('rhythm-badge'),
+  logBadge: document.getElementById('log-badge'),
+  logSection: document.getElementById('log-section')
 };
 
-const DEFAULT_GREETING = '您好，我对这个岗位很感兴趣，我的经历和岗位要求比较契合，期待能和您聊聊，谢谢！';
-
 // 折叠分组徽章：配置默认收起后，让用户仍能一眼看到"里面设了东西"。
-// 筛选/排除显示已设置项数；话术与节奏只在偏离默认值时提示"已自定义"。
+// 筛选与排除（同一分组）显示已设置项数；投递节奏只在偏离默认值时提示"已自定义"。
 // （薪资上下限任一填写算 1 项，与用户心智模型中的"期望薪资"是一件事对齐）
 function refreshGroupBadges() {
   const filterCount =
     (Number(els.salaryMin.value) > 0 || Number(els.salaryMax.value) > 0 ? 1 : 0) +
     [els.districts, els.industries, els.companyScale, els.financeStage, els.jobType, els.experience, els.degree].filter(
       (el) => el.value.trim()
-    ).length;
+    ).length +
+    [els.excludeKeywords, els.excludeCompanies].filter((el) => el.value.trim()).length;
   els.filterBadge.textContent = filterCount > 0 ? `${filterCount} 项已设` : '';
 
-  const excludeCount = [els.excludeKeywords, els.excludeCompanies].filter((el) => el.value.trim()).length;
-  els.excludeBadge.textContent = excludeCount > 0 ? `${excludeCount} 项已设` : '';
-
-  const customized =
-    els.greeting.value.trim() !== DEFAULT_GREETING ||
+  const rhythmCustomized =
     Number(els.maxApplications.value) !== 20 ||
     Number(els.minDelay.value) !== 3 ||
     Number(els.maxDelay.value) !== 8;
-  els.greetingBadge.textContent = customized ? '已自定义' : '';
+  els.rhythmBadge.textContent = rhythmCustomized ? '已自定义' : '';
 }
 
 function splitList(value) {
@@ -85,7 +84,7 @@ function readConfigFromForm() {
     jobType: els.jobType.value,
     experience: els.experience.value,
     degree: els.degree.value,
-    greeting: els.greeting.value.trim() || DEFAULT_GREETING,
+    followUpPhrase: els.followupPhrase.checked,
     maxApplications: Math.min(200, Math.max(1, Number(els.maxApplications.value) || 20)),
     minDelayMs: Math.max(1000, (Number(els.minDelay.value) || 3) * 1000),
     maxDelayMs: Math.max(1000, (Number(els.maxDelay.value) || 8) * 1000)
@@ -107,7 +106,7 @@ function writeConfigToForm(config) {
   els.jobType.value = config.jobType || '';
   els.experience.value = config.experience || '';
   els.degree.value = config.degree || '';
-  els.greeting.value = config.greeting || DEFAULT_GREETING;
+  els.followupPhrase.checked = config.followUpPhrase !== false; // 默认开启
   els.maxApplications.value = config.maxApplications || 20;
   els.minDelay.value = (config.minDelayMs || 3000) / 1000;
   els.maxDelay.value = (config.maxDelayMs || 8000) / 1000;
@@ -117,7 +116,7 @@ function writeConfigToForm(config) {
 
 async function loadSavedConfig() {
   const data = await chrome.storage.local.get(STORAGE_KEY_CONFIG);
-  writeConfigToForm(data[STORAGE_KEY_CONFIG] || { greeting: DEFAULT_GREETING });
+  writeConfigToForm(data[STORAGE_KEY_CONFIG] || {});
 }
 
 async function saveConfig(config) {
@@ -144,12 +143,15 @@ function renderState(state) {
   els.statusBadge.textContent = state.running ? '运行中' : '未运行';
   els.statusBadge.className = 'badge ' + (state.running ? 'running' : 'idle');
 
-  // 刚进入运行态时收起全部配置分组，让视线聚焦统计与日志；
-  // 用户仍可手动展开改配置（storage.onChanged 热更新链路不受影响）
+  // 刚进入运行态时收起全部分组（含运行日志），聚焦统计数字；
+  // 日志条数由徽章显示，需要时手动展开；storage.onChanged 热更新不受影响
   if (state.running && !wasRunning) {
     document.querySelectorAll('details.card').forEach((d) => d.removeAttribute('open'));
   }
   wasRunning = !!state.running;
+
+  const logCount = (state.log || []).length;
+  els.logBadge.textContent = logCount > 0 ? `${logCount} 条` : '';
 
   els.logPanel.innerHTML = '';
   (state.log || []).forEach((entry) => {
@@ -166,8 +168,129 @@ async function refreshStateFromBackground() {
   renderState(state);
 }
 
+// ---------- 区域区县：从职位页原生筛选器读取选项，渲染为可点选标签 ----------
+
+// 在职位页里点开 BOSS 原生「区域」筛选器，读出当前城市的区县选项后原样收起。
+// 选择器候选与 selectors.js / content.js 保持同源，页面改版时同步更新。
+async function loadDistrictOptions() {
+  const btn = els.loadDistrictsBtn;
+  btn.disabled = true;
+  btn.textContent = '⏳ 读取中...';
+  try {
+    let tab = await getActiveJobTab();
+    if (!tab) {
+      const tabs = await chrome.tabs.query({ url: 'https://www.zhipin.com/*' });
+      tab = tabs.find((t) => /\/web\/geek\/(job|jobs)/.test(t.url || ''));
+    }
+    if (!tab) throw new Error('请先打开 BOSS 职位搜索页（先手动选好城市）再读取');
+
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: async () => {
+        const PANEL_SELS = ['.filter-panel', '.condition-panel', '.dropdown-panel', '.popover-inner', '.filter-select-dropdown'];
+        const OPTION_SELS = ['li', 'a', 'span.option', '.option-item'];
+        const isVisible = (el) => !!(el && el.getClientRects && el.getClientRects().length > 0);
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const queryAllFirst = (root, sels) => {
+          for (const s of sels) {
+            const els = Array.from(root.querySelectorAll(s));
+            if (els.length > 0) return els;
+          }
+          return [];
+        };
+        const trigger = Array.from(document.querySelectorAll('div, span, button, a'))
+          .filter(isVisible)
+          .find((el) => {
+            const t = (el.textContent || '').trim();
+            return t.includes('区域') && t.length <= 6;
+          });
+        if (!trigger) return { error: '页面上没找到「区域」筛选按钮' };
+        trigger.click();
+        let panel = null;
+        for (let i = 0; i < 12 && !panel; i += 1) {
+          await sleep(250);
+          panel = PANEL_SELS.map((s) => document.querySelector(s)).find(isVisible) || null;
+        }
+        if (!panel) {
+          trigger.click();
+          return { error: '区域面板没弹出来（页面结构可能已变化）' };
+        }
+        await sleep(400);
+        const options = queryAllFirst(panel, OPTION_SELS)
+          .map((el) => (el.textContent || '').trim())
+          .filter(Boolean);
+        trigger.click(); // 原样收起：不点任何选项，不改变页面上现有筛选
+        await sleep(300);
+        const uniq = Array.from(new Set(options)).filter((t) => t !== '不限' && t.length <= 12);
+        return { options: uniq };
+      }
+    });
+    const result = res && res.result;
+    if (!result || result.error) throw new Error((result && result.error) || '读取失败');
+    if (!result.options || result.options.length === 0) throw new Error('没读到区县选项');
+    renderDistrictChips(result.options);
+  } catch (e) {
+    alert('读取区县失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 读取区县';
+  }
+}
+
+function renderDistrictChips(options) {
+  const selected = new Set(splitList(els.districts.value));
+  els.districtChips.innerHTML = '';
+  for (const name of options) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip' + (selected.has(name) ? ' selected' : '');
+    chip.textContent = name;
+    chip.addEventListener('click', () => {
+      if (selected.has(name)) selected.delete(name);
+      else selected.add(name);
+      chip.classList.toggle('selected', selected.has(name));
+      els.districts.value = Array.from(selected).join(', ');
+      // 冒泡 change 触发表单保存（与手输完全同一条配置链路）
+      els.districts.dispatchEvent(new Event('change', { bubbles: true }));
+      refreshGroupBadges();
+    });
+    els.districtChips.appendChild(chip);
+  }
+  els.districtChips.classList.remove('hidden');
+}
+
+// 常用语补发的最近结果（消息页脚本写入 ba_followup_state）
+async function refreshFollowupStatus() {
+  try {
+    const data = await chrome.storage.local.get('ba_followup_state');
+    const st = data.ba_followup_state;
+    if (st && st.running) {
+      els.followupStatus.textContent = '补发进行中...';
+    } else if (st && st.lastRunTs) {
+      const time = new Date(st.lastRunTs).toLocaleString('zh-CN', { hour12: false });
+      els.followupStatus.textContent = `${time}${st.lastSummary ? ' · ' + st.lastSummary : ''}`;
+    }
+  } catch (_e) {
+    /* 状态读取失败不影响面板 */
+  }
+}
+
+// 立即补发：与任务结束触发走同一条链路，可单独测试全流程
+async function triggerFollowupNow() {
+  const btn = document.getElementById('followup-run-btn');
+  const res = await chrome.runtime.sendMessage({ type: 'BA_OPEN_CHAT_FOLLOWUP' }).catch(() => null);
+  btn.textContent = res && res.ok ? '⏳ 已触发' : '❌ 触发失败';
+  setTimeout(() => (btn.textContent = '🔄 立即补发'), 2500);
+  if (res && res.ok) els.followupStatus.textContent = '已打开/唤醒后台消息页，补发约 4 秒后开始...';
+  refreshFollowupStatus();
+}
+
 async function init() {
   await loadSavedConfig();
+  refreshFollowupStatus();
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.ba_followup_state) refreshFollowupStatus();
+  });
 
   const tab = await getActiveJobTab();
   els.hint.classList.toggle('hidden', !!tab);
@@ -218,8 +341,14 @@ async function init() {
 
   els.stopBtn.addEventListener('click', async () => {
     const activeTab = await getActiveJobTab();
-    if (!activeTab) return;
-    await chrome.tabs.sendMessage(activeTab.id, { type: 'BA_STOP' }).catch(() => {});
+    if (activeTab) {
+      await chrome.tabs.sendMessage(activeTab.id, { type: 'BA_STOP' }).catch(() => {});
+    }
+    // 停止是全局语义：同时中断消息页的常用语补发（如果有在跑）
+    const chatTabs = await chrome.tabs.query({ url: 'https://www.zhipin.com/web/geek/chat*' });
+    for (const t of chatTabs) {
+      await chrome.tabs.sendMessage(t.id, { type: 'BA_FOLLOWUP_STOP' }).catch(() => {});
+    }
     els.stopBtn.disabled = true;
   });
 
@@ -364,6 +493,28 @@ async function init() {
     } catch (e) {
       els.diagnoseResult.textContent = '❌ 诊断失败：' + e.message + '\n请确认已刷新 Boss 页面后重试';
     }
+  });
+
+  document.getElementById('followup-run-btn').addEventListener('click', triggerFollowupNow);
+  els.loadDistrictsBtn.addEventListener('click', loadDistrictOptions);
+
+  // 复制最近一次任务的运行日志（与一键诊断同款的反馈入口）
+  document.getElementById('copy-log-btn').addEventListener('click', async () => {
+    const btn = document.getElementById('copy-log-btn');
+    const state = await chrome.runtime.sendMessage({ type: 'BA_GET_LATEST_STATE' }).catch(() => null);
+    const lines = (state && state.log) || [];
+    const text =
+      `[BOSS自动投递 日志]\n` +
+      lines.map((l) => `[${l.time}] ${l.message}`).join('\n') || '（暂无日志，先跑一次任务）';
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (_e) {
+      /* 剪贴板不可用时提示手动展开日志面板复制 */
+    }
+    btn.textContent = copied ? '✅ 已复制，去粘贴' : '❌ 请展开运行日志手动复制';
+    setTimeout(() => (btn.textContent = '📋 复制日志'), 2500);
   });
 
   els.form.addEventListener('change', async () => {

@@ -219,6 +219,94 @@ textarea {
   gap: 10px;
 }
 
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+/* 网格单元里的字段不加外距（间距由网格 gap 提供），
+   否则只有首列被 :first-child 清零，其余列竖向错位 10px */
+.grid-2 .field,
+.grid-3 .field {
+  margin-top: 0;
+}
+
+/* 筛选与排除合并卡片内的"排除"小节标题 */
+.sub-divider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px dashed #e5e7eb;
+  font-size: 11px;
+  font-weight: 600;
+  color: #9ca3af;
+}
+
+/* 招呼语卡片顶部的引导框：告诉用户真正生效的设置在哪 */
+.greet-note {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.greet-note a {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+/* 复选框整行可点 */
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: #374151;
+  cursor: pointer;
+  user-select: none;
+}
+
+.check-row input {
+  margin: 0;
+  accent-color: #00bea4;
+}
+
+/* 立即补发行：小按钮 + 状态文字 */
+.followup-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.followup-row .sync-time {
+  flex: 1;
+  margin: 0;
+}
+
+.mini-btn {
+  padding: 4px 10px;
+  border: 1px solid rgba(0, 190, 164, 0.5);
+  background: rgba(0, 190, 164, 0.08);
+  color: #007d6c;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mini-btn:hover {
+  background: rgba(0, 190, 164, 0.16);
+}
+
 .range-inputs {
   display: flex;
   align-items: center;
@@ -416,4 +504,47 @@ button.danger:disabled {
   color: #9ca3af;
   line-height: 1.6;
   margin: 6px 2px 0;
+}
+
+/* ---------- 区县标签选择 ---------- */
+
+.label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.label-row label {
+  margin-bottom: 0;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid #d1d5db;
+  background: #fff;
+  color: #374151;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.chip:hover {
+  border-color: #00bea4;
+  color: #00a894;
+}
+
+.chip.selected {
+  background: rgba(0, 190, 164, 0.12);
+  border-color: #00bea4;
+  color: #007d6c;
+  font-weight: 600;
 }

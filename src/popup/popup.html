@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <title>BOSS直聘自动投递助手</title>
-  <link rel="stylesheet" href="popup.css" />
+  <link rel="stylesheet" href="popup.css?v=0.4.0" />
 </head>
 <body>
   <header>
@@ -35,8 +35,8 @@
       并登录，再点击"开始投递"。
     </section>
 
-    <!-- 核心区：常驻可见 -->
     <form id="config-form">
+      <!-- 主卡片：只回答一件事——搜什么、怎么投，其余全部收纳到下方分组 -->
       <section class="card">
         <div class="field">
           <label for="keywords">岗位关键词</label>
@@ -59,9 +59,9 @@
         </div>
       </section>
 
-      <!-- 筛选条件：默认收起，徽章显示已设置项数 -->
+      <!-- 筛选与排除：合并为一个分组，双列压缩 -->
       <details class="card">
-        <summary><span class="sum-icon">🎯</span>筛选条件<span class="sum-tip">留空 = 不限 / 保持页面设置</span><span class="sum-right"><span class="sum-badge" id="filter-badge"></span></span></summary>
+        <summary><span class="sum-icon">🎯</span>筛选与排除<span class="sum-tip">留空 = 不限</span><span class="sum-right"><span class="sum-badge" id="filter-badge"></span></span></summary>
         <div class="card-body">
           <div class="field">
             <label for="salaryMin">期望薪资 (K)</label>
@@ -72,22 +72,17 @@
             </div>
           </div>
           <div class="field">
-            <label for="districts">区域（区/县）</label>
-            <input type="text" id="districts" placeholder="如：海淀区, 朝阳区" />
+            <div class="label-row">
+              <label for="districts">区域（区/县）</label>
+              <button type="button" id="load-districts-btn" class="mini-btn">🔄 读取区县</button>
+            </div>
+            <div id="district-chips" class="chips hidden"></div>
+            <input type="text" id="districts" placeholder="手动输入，如：海淀区, 朝阳区" />
+            <p class="help">打开职位搜索页后点「读取区县」，自动列出当前城市的可选区县（点击标签即选/取消）</p>
           </div>
           <div class="field">
             <label for="industries">行业</label>
-            <input type="text" id="industries" placeholder="如：互联网, 电子商务" />
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <label for="companyScale">公司规模</label>
-              <input type="text" id="companyScale" placeholder="如：100-499人" />
-            </div>
-            <div class="field">
-              <label for="financeStage">融资阶段</label>
-              <input type="text" id="financeStage" placeholder="如：已上市" />
-            </div>
+            <input type="text" id="industries" placeholder="如：互联网" />
           </div>
           <div class="grid-2">
             <div class="field">
@@ -112,70 +107,90 @@
               </select>
             </div>
           </div>
-          <div class="field">
-            <label for="degree">学历要求</label>
-            <select id="degree">
-              <option value="">不限</option>
-              <option value="初中及以下">初中及以下</option>
-              <option value="中专/中技">中专/中技</option>
-              <option value="高中">高中</option>
-              <option value="大专">大专</option>
-              <option value="本科">本科</option>
-              <option value="硕士">硕士</option>
-              <option value="博士">博士</option>
-            </select>
+          <div class="grid-2">
+            <div class="field">
+              <label for="degree">学历要求</label>
+              <select id="degree">
+                <option value="">不限</option>
+                <option value="大专">大专</option>
+                <option value="本科">本科</option>
+                <option value="硕士">硕士</option>
+                <option value="博士">博士</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="companyScale">公司规模</label>
+              <input type="text" id="companyScale" placeholder="如：100-499人" />
+            </div>
           </div>
-        </div>
-      </details>
+          <div class="field">
+            <label for="financeStage">融资阶段</label>
+            <input type="text" id="financeStage" placeholder="如：已上市；留空不限" />
+          </div>
 
-      <!-- 排除条件：默认收起 -->
-      <details class="card">
-        <summary><span class="sum-icon">🚫</span>排除条件<span class="sum-tip">命中即跳过，含职位描述</span><span class="sum-right"><span class="sum-badge" id="exclude-badge"></span></span></summary>
-        <div class="card-body">
-          <div class="field">
-            <label for="excludeKeywords">排除关键词</label>
-            <input type="text" id="excludeKeywords" placeholder="如：外包, 销售, 食品" />
-          </div>
-          <div class="field">
-            <label for="excludeCompanies">排除公司</label>
-            <input type="text" id="excludeCompanies" placeholder="如：某某外包公司" />
+          <div class="sub-divider">排除（命中即跳过，含职位描述）</div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="excludeKeywords">排除关键词</label>
+              <input type="text" id="excludeKeywords" placeholder="如：外包, 销售" />
+            </div>
+            <div class="field">
+              <label for="excludeCompanies">排除公司</label>
+              <input type="text" id="excludeCompanies" placeholder="如：某某外包公司" />
+            </div>
           </div>
           <p class="help warn-text">排除词也会匹配职位描述，请避免过于宽泛的词</p>
         </div>
       </details>
 
-      <!-- 话术与节奏：默认收起 -->
+      <!-- 招呼语：默认语在 BOSS 改 + 常用语第一条自动补发 -->
       <details class="card">
-        <summary><span class="sum-icon">💬</span>话术与节奏<span class="sum-tip">话术、上限、操作间隔</span><span class="sum-right"><span class="sum-badge" id="greeting-badge"></span></span></summary>
+        <summary><span class="sum-icon">💬</span>常用语补发</summary>
         <div class="card-body">
-          <div class="field">
-            <label for="greeting">打招呼话术</label>
-            <textarea id="greeting" rows="3" placeholder="您好，我对这个岗位很感兴趣..."></textarea>
-            <p class="help">部分职位 Boss 会强制先发默认招呼语，自定义话术将作为第二条消息补发</p>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <label for="maxApplications">最多投递数</label>
-              <input type="number" id="maxApplications" min="1" max="200" value="20" />
-            </div>
-            <div class="field">
-              <label>操作间隔 (秒)</label>
-              <div class="range-inputs">
-                <input type="number" id="minDelay" min="1" value="3" />
-                <span class="tilde">~</span>
-                <input type="number" id="maxDelay" min="1" value="8" />
-              </div>
-            </div>
+          <p class="help">📌 默认招呼语在 <a href="https://www.zhipin.com/web/geek/chat" target="_blank" rel="noopener">BOSS「消息通知 → 设置招呼语」</a>里改</p>
+          <label class="check-row" for="followup-phrase">
+            <input type="checkbox" id="followup-phrase" checked />
+            <span>投递后自动补发常用语第一条</span>
+          </label>
+          <p class="help">勾选 = 任务结束后自动补发（默认开启）；取消勾选仅对本次任务生效，下次自动恢复</p>
+          <div class="followup-row">
+            <button type="button" id="followup-run-btn" class="mini-btn">🔄 立即补发</button>
+            <span id="followup-status" class="sync-time"></span>
           </div>
         </div>
       </details>
-    </form>
 
-    <section class="status">
-      <div class="log-title">实时日志</div>
-      <div id="log-panel" class="log-panel"></div>
-      <div id="diagnose-result" class="diagnose-result hidden"></div>
-    </section>
+      <!-- 投递节奏 -->
+      <details class="card">
+        <summary><span class="sum-icon">⏱</span>投递节奏<span class="sum-tip">上限与操作间隔</span><span class="sum-right"><span class="sum-badge" id="rhythm-badge"></span></span></summary>
+        <div class="card-body">
+          <div class="grid-3">
+            <div class="field">
+              <label for="maxApplications">最多投递</label>
+              <input type="number" id="maxApplications" min="1" max="200" value="20" />
+            </div>
+            <div class="field">
+              <label for="minDelay">间隔下限(秒)</label>
+              <input type="number" id="minDelay" min="1" value="3" />
+            </div>
+            <div class="field">
+              <label for="maxDelay">间隔上限(秒)</label>
+              <input type="number" id="maxDelay" min="1" value="8" />
+            </div>
+          </div>
+          <p class="help">建议不低于 3~8 秒，间隔越长越接近真人节奏，风控风险越低</p>
+        </div>
+      </details>
+
+      <!-- 运行日志：默认收起，徽章显示条数，需要时手动展开 -->
+      <details class="card" id="log-section">
+        <summary><span class="sum-icon">📜</span>运行日志<span class="sum-right"><span class="sum-badge" id="log-badge"></span></span></summary>
+        <div class="card-body">
+          <div id="log-panel" class="log-panel"></div>
+          <div id="diagnose-result" class="diagnose-result hidden"></div>
+        </div>
+      </details>
+    </form>
   </main>
 
   <!-- 维护类工具弱化到面板底部，与主流程（配置 + 开始投递）分离 -->
@@ -183,7 +198,9 @@
     <div class="footer-tools">
       <button type="button" id="clear-seen-btn" class="tool-btn" title="清空已投递/已跳过的职位记录，之后这些职位会被重新处理">🗑 清空记录</button>
       <span class="tool-sep">·</span>
-      <button type="button" id="diagnose-btn" class="tool-btn" title="检测 Boss 页面结构是否与插件选择器匹配，结果自动复制">📋 一键诊断</button>
+      <button type="button" id="copy-log-btn" class="tool-btn" title="复制最近一次任务的运行日志（反馈问题时粘贴给开发者）">📋 复制日志</button>
+      <span class="tool-sep">·</span>
+      <button type="button" id="diagnose-btn" class="tool-btn" title="检测 Boss 页面结构是否与插件选择器匹配，结果自动复制">🔧 一键诊断</button>
     </div>
     <p class="notice">自动化操作存在风控风险，请保持较长操作间隔、控制单次投递量。插件不会读取或上传你的账号、Cookie 等任何信息。</p>
   </footer>

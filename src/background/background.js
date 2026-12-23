@@ -176,6 +176,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
       return true; // 异步响应
     }
+
+    // 常用语补发：投递任务结束后由职位页脚本触发。已有消息页就唤醒它运行，
+    // 没有就在后台开一个（不抢焦点；chat.js 加载后 4 秒自动开始补发）
+    if (message.type === 'BA_OPEN_CHAT_FOLLOWUP') {
+      // 投递刚结束时会话列表可能还没渲染出新会话，先等几秒再触发补发
+      setTimeout(() => {
+        chrome.tabs
+          .query({ url: 'https://www.zhipin.com/web/geek/chat*' })
+          .then(async (tabs) => {
+            if (tabs.length > 0) {
+              const res = await chrome.tabs.sendMessage(tabs[0].id, { type: 'BA_FOLLOWUP_RUN' }).catch(() => null);
+              if (!res || !res.ok) {
+                // 扩展刷新后，旧消息页标签里没有内容脚本（消息无人接收）：
+                // 设强制标记并刷新该页，脚本注入后自动开始补发
+                await chrome.scripting
+                  .executeScript({
+                    target: { tabId: tabs[0].id },
+                    func: () => sessionStorage.setItem('ba_followup_force', '1')
+                  })
+                  .catch(() => null);
+                await chrome.tabs.reload(tabs[0].id).catch(() => null);
+              }
+            } else {
+              await chrome.tabs.create({ url: 'https://www.zhipin.com/web/geek/chat', active: false });
+            }
+          })
+          .catch(() => {
+            /* 定时器内的触发失败无需应答（调用方早已返回） */
+          });
+      }, 8000);
+      sendResponse({ ok: true, scheduled: true }); // 立即应答，实际补发 8 秒后进行
+      return true;
+    }
   } catch (e) {
     console.warn('[background] 处理消息异常（已忽略）:', e);
   }

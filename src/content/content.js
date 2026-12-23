@@ -25,10 +25,14 @@
     errorCount: 0,
     log: [],
     config: null,
-    stopRequested: false
+    stopRequested: false,
+    apiResponseLogged: false // 任务内只记一次开聊接口原始响应
   };
 
   const STORAGE_KEY_SEEN = 'ba_seen_job_ids';
+
+  // 老版页面兜底路线的默认话术（面板已不再提供自定义入口，统一用这句）
+  const DEFAULT_GREETING = '您好，我对这个岗位很感兴趣，我的经历和岗位要求比较契合，期待能和您聊聊，谢谢！';
 
   function log(message, level = 'info') {
     const entry = { time: new Date().toLocaleTimeString('zh-CN', { hour12: false }), message, level };
@@ -929,6 +933,9 @@
   // 平台限制/风控类文案：命中则停止整个任务，避免连续请求加重风控
   const LIMIT_HINT_RE = /上限|已达|频繁|验证|验证码|登录|失效|安全|风控|异常|稍后|暂时无法|账号/;
 
+  // 开聊接口：触发 BOSS 发送「消息通知-设置招呼语」里配置的默认话术。
+  // 自定义内容无法通过该接口携带（greeting 的 query/body 两种形式均已被
+  // 实测忽略），常用语补发改由消息页脚本在页面内完成（见 chat.js）。
   async function startChatViaApi(jobData) {
     const params = new URLSearchParams({
       securityId: jobData.securityId,
@@ -956,15 +963,73 @@
 
     const message = String((data && (data.message || data.msg)) || '');
     const zpData = (data && data.zpData) || {};
+    const bizMessage = String((zpData.bizMessage || zpData.bizMsg) || '');
     const chatRemind =
       (zpData.bizData && zpData.bizData.chatRemindDialog) || zpData.chatRemindDialog || (data && data.chatRemindDialog);
+
+    // 任务内首次开聊：记录接口原始响应摘要（含 bizMessage 与提醒弹窗文案，
+    // 这是"报成功但没建会话"类问题的定位关键）
+    if (!state.apiResponseLogged) {
+      state.apiResponseLogged = true;
+      try {
+        const dialog = chatRemind || {};
+        const brief = JSON.stringify({
+          code: data && data.code,
+          message: (message || '').slice(0, 40),
+          bizCode: zpData.bizCode,
+          bizMessage: bizMessage.slice(0, 80),
+          remindDialog: `${dialog.title || ''} ${dialog.content || dialog.desc || ''}`.trim().slice(0, 100),
+          zpDataKeys: Object.keys(zpData || {}).slice(0, 10)
+        });
+        log(`开聊接口首次返回：${brief}`);
+      } catch (_e) {
+        /* 序列化失败不影响主流程 */
+      }
+    }
 
     if (data && (data.code === 0 || message === 'Success')) {
       return { ok: true, usedDefaultGreeting: true };
     }
+    // 配额/风控文案常藏在 bizMessage 里（顶层 message 只是"开聊提醒"）：
+    // 命中则如实按"平台限制"上报并停止任务，不再计成已投递
+    if (LIMIT_HINT_RE.test(bizMessage)) {
+      return { ok: false, limited: true, reason: bizMessage };
+    }
     if (chatRemind) {
-      // 开聊提醒（二级确认语义）：接口已受理开聊，按软成功处理
-      return { ok: true, usedDefaultGreeting: true, chatRemind: true };
+      // 开聊提醒 = 额度临界提醒弹窗（"已沟通 N 次，还剩 M 次"），需要一次确认
+      // 才真正建立会话。确认若已在页面上手动点过（会话级生效），直接重发一次即可通过；
+      // 重试仍提醒则如实报错，绝不再假成功计数
+      await sleep(randomDelay(800, 1500));
+      const retryParams = new URLSearchParams({
+        securityId: jobData.securityId,
+        jobId: jobData.encryptJobId,
+        lid: jobData.lid || ''
+      });
+      try {
+        const retryHeaders = { 'X-Requested-With': 'XMLHttpRequest' };
+        const retryToken = readCookie('bst');
+        if (retryToken) retryHeaders.Zp_token = retryToken;
+        const retryRes = await fetch(`/wapi/zpgeek/friend/add.json?${retryParams.toString()}`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: retryHeaders
+        });
+        const retryData = await retryRes.json().catch(() => null);
+        const retryMsg = String((retryData && (retryData.message || retryData.msg)) || '');
+        if (retryData && (retryData.code === 0 || retryMsg === 'Success')) {
+          return { ok: true, usedDefaultGreeting: true, viaRemindRetry: true };
+        }
+        const retryBizMsg = String((retryData && retryData.zpData && (retryData.zpData.bizMessage || retryData.zpData.bizMsg)) || '');
+        if (LIMIT_HINT_RE.test(retryBizMsg)) {
+          return { ok: false, limited: true, reason: retryBizMsg };
+        }
+        return {
+          ok: false,
+          reason: `开聊提醒未通过（重试仍返回：${(retryBizMsg || retryMsg || '开聊提醒').slice(0, 50)}）——请在职位页手动点一次「立即沟通」并确认弹窗，再重跑任务`
+        };
+      } catch (e) {
+        return { ok: false, reason: `开聊提醒重试请求失败：${e.message}` };
+      }
     }
     if (LIMIT_HINT_RE.test(message)) {
       return { ok: false, limited: true, reason: message || `开聊接口返回 code=${data && data.code}` };
@@ -1035,7 +1100,7 @@
     }
 
     await humanClick(chatBtn);
-    return sendGreeting(cfg.greeting);
+    return sendGreeting(cfg.greeting || DEFAULT_GREETING);
   }
 
   async function sendGreeting(greetingText) {
@@ -1376,6 +1441,7 @@
     state.skippedCount = 0;
     state.errorCount = 0;
     state.log = [];
+    state.apiResponseLogged = false;
 
     // 任务期间开启防跳转守卫：拦截一切会离开职位搜索页的整页跳转
     // （点"立即沟通/继续沟通"后跳消息页会直接弄死任务），结束后卸载
@@ -1423,6 +1489,12 @@
       state.running = false;
       removeNavGuard();
       log(`任务结束，共投递 ${state.appliedCount} 个职位，跳过 ${state.skippedCount} 个，${state.errorCount} 个异常`);
+      // 常用语补发：投递有产出且开关开启时，通知 background 在后台打开/唤醒
+      // 消息页，由 chat.js 在页面内给新会话补发常用语第一条（职位页全程不动）
+      if (state.appliedCount > 0 && state.config && state.config.followUpPhrase !== false) {
+        log('已触发常用语补发：后台消息页将自动发送常用语第一条（结果见「招呼语」卡片）');
+        chrome.runtime.sendMessage({ type: 'BA_OPEN_CHAT_FOLLOWUP' }).catch(() => {});
+      }
       reportProgress();
     }
   }
