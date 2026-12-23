@@ -4,3 +4,6 @@ node_modules/
 Thumbs.db
 *.log
 .vscode/
+
+# 单元测试仅保留在本地，不公开到仓库
+test/

@@ -180,12 +180,6 @@ BOSS 直聘前端会不定期改版（职位名/公司名/薪资等元素的 cla
     └── matcher.test.js        # 匹配逻辑的单元测试（node --test）
 ```
 
-## 运行测试
-
-```bash
-npm test
-```
-
 ## License
 
 [MIT](LICENSE)
