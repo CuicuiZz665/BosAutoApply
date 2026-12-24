@@ -50,6 +50,9 @@ self.addEventListener('unhandledrejection', (event) => {
   event.preventDefault();
 });
 
+// 常用语补发兜底刷新的限频记录（tabId -> 上次强制刷新时间戳）
+const followupReloadAt = new Map();
+
 // 合并为单个 listener：避免多条消息分发到多个监听器时的响应端口歧义
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   try {
@@ -188,15 +191,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             if (tabs.length > 0) {
               const res = await chrome.tabs.sendMessage(tabs[0].id, { type: 'BA_FOLLOWUP_RUN' }).catch(() => null);
               if (!res || !res.ok) {
-                // 扩展刷新后，旧消息页标签里没有内容脚本（消息无人接收）：
-                // 设强制标记并刷新该页，脚本注入后自动开始补发
-                await chrome.scripting
-                  .executeScript({
-                    target: { tabId: tabs[0].id },
-                    func: () => sessionStorage.setItem('ba_followup_force', '1')
-                  })
-                  .catch(() => null);
-                await chrome.tabs.reload(tabs[0].id).catch(() => null);
+                // 兜底刷新限频：同一标签 60 秒内最多强制刷新一次。消息页脚本
+                // 失联（扩展重载后旧标签未注入）时每次任务结束都会走到这里，
+                // 不限频的话消息页会被反复 reload，用户看到页面"一直闪"
+                const tabId = tabs[0].id;
+                const now = Date.now();
+                if (now - (followupReloadAt.get(tabId) || 0) >= 60000) {
+                  followupReloadAt.set(tabId, now);
+                  // 扩展刷新后，旧消息页标签里没有内容脚本（消息无人接收）：
+                  // 设强制标记并刷新该页，脚本注入后自动开始补发
+                  await chrome.scripting
+                    .executeScript({
+                      target: { tabId },
+                      func: () => sessionStorage.setItem('ba_followup_force', '1')
+                    })
+                    .catch(() => null);
+                  await chrome.tabs.reload(tabId).catch(() => null);
+                }
               }
             } else {
               await chrome.tabs.create({ url: 'https://www.zhipin.com/web/geek/chat', active: false });

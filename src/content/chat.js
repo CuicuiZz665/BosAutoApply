@@ -175,23 +175,43 @@
     return list ? list.querySelectorAll(SEL.myMessage.join(',')).length : 0;
   }
 
+  // 已打开且带选项的常用语面板：上一会话发送后若面板没收起，这里直接
+  // 复用，绝不再点 toggle 按钮（.btn-dict 点第二次是"关闭"）
+  function phrasePanelIfOpen() {
+    const panel = queryFirstVisible(document, SEL.phrasePanel);
+    return panel && panel.querySelector('li') ? panel : null;
+  }
+
+  // 收起常用语面板：面板仍可见时点一次 toggle 把它关掉，否则不动。
+  // 此前发送后从不关面板，下一会话点 .btn-dict 会先把面板关掉再等它
+  // "出现"——既造成面板反复开关的闪烁观感，又让那一轮必定超时失败一次
+  function closePhrasePanel() {
+    if (!queryFirstVisible(document, SEL.phrasePanel)) return;
+    const phraseBtn = queryFirstVisible(document, SEL.phraseBtn);
+    if (phraseBtn) phraseBtn.click();
+  }
+
   // 核心动作：点开常用语面板 → 判重 → 点第一条 li（点击即发送，实测验证）
   async function sendFirstCommonPhrase() {
-    const phraseBtn = queryFirstVisible(document, SEL.phraseBtn);
-    if (!phraseBtn) return { ok: false, step: '常用语按钮' };
-    phraseBtn.click();
+    // 面板已开着（上一会话遗留）就直接复用，不点按钮
+    let panel = phrasePanelIfOpen();
+    if (!panel) {
+      const phraseBtn = queryFirstVisible(document, SEL.phraseBtn);
+      if (!phraseBtn) return { ok: false, step: '常用语按钮' };
+      phraseBtn.click();
 
-    // 等可见的 .sentence-panel 出现（最多 4 秒）
-    const panel = await (async () => {
-      const start = Date.now();
-      while (Date.now() - start < 4000) {
-        const el = queryFirstVisible(document, SEL.phrasePanel);
-        if (el && el.querySelector('li')) return el;
-        await sleep(300);
-      }
-      return null;
-    })();
-    if (!panel) return { ok: false, step: '常用语面板' };
+      // 等可见的 .sentence-panel 出现（最多 4 秒）
+      panel = await (async () => {
+        const start = Date.now();
+        while (Date.now() - start < 4000) {
+          const found = phrasePanelIfOpen();
+          if (found) return found;
+          await sleep(300);
+        }
+        return null;
+      })();
+      if (!panel) return { ok: false, step: '常用语面板' };
+    }
 
     const first = panel.querySelector('li');
     if (!first) return { ok: false, step: '常用语列表为空' };
@@ -201,6 +221,7 @@
     // 防重发：会话里已有这条常用语（此前某轮发过但当时没验证到）就不再发
     if (conversationAlreadyHasPhrase(head)) {
       log('该会话已有常用语，跳过（防重复）');
+      closePhrasePanel(); // 判重跳过同样收尾关板，别把开着的面板留给下一会话
       return { ok: true, already: true };
     }
 
@@ -217,6 +238,7 @@
       }
       return false;
     })();
+    closePhrasePanel(); // 收尾关板，下一会话从"打开"开始而不是"关闭"开始
     if (!verified) {
       return { ok: false, step: '发送未生效（5 秒内未见新消息）' };
     }
@@ -375,7 +397,14 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { listItemLastMsgIsMine, conversationKey, chatRecordSignature, normalizePhraseText };
+    module.exports = {
+      listItemLastMsgIsMine,
+      conversationKey,
+      chatRecordSignature,
+      normalizePhraseText,
+      phrasePanelIfOpen,
+      closePhrasePanel
+    };
   }
 
   // 页面加载后稍等片刻再自动扫描一次（覆盖"任务结束时 background 新开了本页"的场景）。
