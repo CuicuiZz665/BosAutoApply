@@ -113,7 +113,17 @@ const BOSS_SELECTORS = {
   // 输入"海淀"这类简称也能命中"海淀区"选项（包含匹配）。
   // 若页面上没有对应筛选项（如行业），运行时只记 warn 跳过，不会出错。
   districtFilterTriggerTexts: ['区域'],
-  industryFilterTriggerTexts: ['行业']
+  // 新版页面行业筛选的标签文案是「公司行业」（选中后可能显示已选值）
+  industryFilterTriggerTexts: ['公司行业', '行业'],
+
+  // 新版 /web/geek/jobs 页面的区域筛选已改版：不再是"点「区域」弹下拉"，
+  // 而是常驻展开的行内选择器「工作区域」——.filter-city-area >
+  // .city-area-dropdown > .area-dropdown-item 里的 li 即区县 chip，
+  // 点击立即生效、可多选、无确定按钮（URL 记 multiBusinessDistrict=）。
+  // 选中过的 chip 文字会带"(全)"后缀，读取/匹配时要剥掉；
+  // 「城市和区域」「地铁」是面板内的切换 tab，「不限」是重置项，都不是区县。
+  cityAreaPanel: ['.filter-city-area', '.city-area-select'],
+  cityAreaDistrictChips: ['.area-dropdown-item li', '.city-area-dropdown li']
 };
 
 if (typeof module !== 'undefined' && module.exports) {

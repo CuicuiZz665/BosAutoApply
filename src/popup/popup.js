@@ -189,7 +189,13 @@ async function loadDistrictOptions() {
       func: async () => {
         const PANEL_SELS = ['.filter-panel', '.condition-panel', '.dropdown-panel', '.popover-inner', '.filter-select-dropdown'];
         const OPTION_SELS = ['li', 'a', 'span.option', '.option-item'];
-        const isVisible = (el) => !!(el && el.getClientRects && el.getClientRects().length > 0);
+        // 新版页面的下拉面板收起时是 visibility:hidden + opacity:0（不是
+        // display:none），仍有 getClientRects——必须再看计算样式才算真可见
+        const isVisible = (el) => {
+          if (!el || !el.getClientRects || el.getClientRects().length === 0) return false;
+          const cs = getComputedStyle(el);
+          return cs.visibility !== 'hidden' && cs.opacity !== '0';
+        };
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         const queryAllFirst = (root, sels) => {
           for (const s of sels) {
@@ -198,6 +204,39 @@ async function loadDistrictOptions() {
           }
           return [];
         };
+
+        // 新版页面：区域筛选改成了「工作区域」行内选择器（div.filter-city-area），
+        // 区县 chip 平铺在里面，直接读文本即可，不需要点击任何元素（点击反而
+        // 会改变页面上现有的筛选）。注意选中过一批区县后整个面板会收起成
+        // visibility:hidden——chip 仍挂在 DOM 里、文字照常可读，所以不做
+        // 可见性过滤。选中过的 chip 文字带"(全)"后缀要剥掉；「城市和区域」
+        // 「地铁」是切换 tab，「不限」是重置项，都不是区县；选中区县后页面
+        // 会多出「朝阳区：全朝阳区」这类商圈分组（selected-area-section），
+        // 用主行 .area-dropdown-item 限定范围 + 冒号排除兜底，商圈/地铁站
+        // 等子项不以区/县结尾，自然排除。
+        const cityRoot = document.querySelector('.filter-city-area') || document.querySelector('.city-area-select');
+        if (cityRoot) {
+          const scoped = cityRoot.querySelectorAll('.area-dropdown-item li');
+          const source = scoped.length > 0 ? Array.from(scoped) : Array.from(cityRoot.querySelectorAll('li'));
+          const seen = new Set();
+          const opts = [];
+          for (const el of source) {
+            const t = (el.textContent || '')
+              .trim()
+              .replace(/\s*[（(]\s*(?:全|\d+)\s*[)）]\s*$/, '')
+              .trim();
+            if (!t || t === '不限' || t === '城市和区域' || t === '地铁') continue;
+            if (/[：:]/.test(t)) continue;
+            if (!/[区县旗]$/.test(t)) continue;
+            if (!seen.has(t)) {
+              seen.add(t);
+              opts.push(t);
+            }
+          }
+          if (opts.length > 0) return { options: opts };
+          // 行内结构读不到（又改版？）则继续走下面的旧版下拉流程兜底
+        }
+
         const visiblePanels = () => {
           const found = [];
           for (const s of PANEL_SELS) {

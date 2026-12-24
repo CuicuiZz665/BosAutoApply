@@ -99,7 +99,12 @@
 
   function isVisible(el) {
     if (!el) return false;
-    return el.getClientRects().length > 0;
+    if (!el.getClientRects || el.getClientRects().length === 0) return false;
+    // 新版页面的下拉面板收起时是 visibility:hidden + opacity:0（并非
+    // display:none），依然有 getClientRects——必须再看计算样式才算真可见，
+    // 否则"找可见面板"会永远命中收起着的面板（读取区县曾因此读错）。
+    const cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.opacity !== '0';
   }
 
   // 元素"自身直接持有"的文本（只算直接子文本节点，不含子元素里的文字）。
@@ -389,6 +394,79 @@
     return best;
   }
 
+  // 找筛选触发按钮：优先"元素自身直接持有的文本"与标签精确相等（新版页面
+  // 标签是 .placeholder-text span，自身文本恰为「薪资待遇」等）。精确命中
+  // 不到再包含匹配，但限制候选文本长度——整页大容器（div.page-jobs）的
+  // textContent 包含页面上一切文字，无长度限制的包含匹配永远先命中它，
+  // 点了没反应、筛选被静默跳过（旧逻辑在新版页面上所有筛选实际都没生效过）。
+  function findFilterTrigger(triggerTexts) {
+    const exact = findByText(document, 'div, span, button, a', triggerTexts, { exact: true });
+    if (exact) return exact;
+    return (
+      Array.from(document.querySelectorAll('div, span, button, a'))
+        .filter(isVisible)
+        .find((el) => {
+          const t = (el.textContent || '').trim();
+          return t.length > 0 && t.length <= 12 && triggerTexts.some((needle) => t.includes(needle));
+        }) || null
+    );
+  }
+
+  // 收集下拉面板里的候选项。行业面板的 li 是整个分类分组（textContent 拼接
+  // 了组内全部选项），真正的选项是组里的 a；其余面板的选项就是 li 本身。
+  // 统一收集 li/a 里文本很短的元素，两种结构都能命中，长文本的分组 li 被
+  // 自然排除。
+  function collectFilterOptions(panel) {
+    return Array.from(panel.querySelectorAll('li, a'))
+      .filter((el) => isVisible(el))
+      .map((el) => ({ el, t: (el.textContent || '').trim() }))
+      .filter(({ t }) => t.length > 0 && t.length <= 20);
+  }
+
+  // 新版页面的区域筛选：常驻展开的「工作区域」行内选择器，区县 chip 点击
+  // 立即生效（可多选、无确定按钮，URL 记 multiBusinessDistrict=）。
+  // 返回 false 表示页面上没有该结构（旧版页面），调用方回退旧的下拉流程。
+  async function applyDistrictFilterInline(values) {
+    if (!values || values.length === 0) return true; // 用户没填，保持不限
+    const root = queryFirst(document, SEL.cityAreaPanel);
+    if (!root) return false;
+
+    // 选中过的 chip 文字会带"(全)"后缀，先剥掉再比对。
+    // 注意：选中过一批区县后整个面板会收起成 visibility:hidden，但 chip
+    // 仍挂在 DOM 里且点击处理器照常响应（已实测），因此不做可见性过滤。
+    // 选中后页面还会多出「朝阳区：全朝阳区」这类商圈分组标题，用冒号排除。
+    const normalize = (t) => (t || '').trim().replace(/\s*[（(]\s*(?:全|\d+)\s*[)）]\s*$/, '').trim();
+    const chips = () =>
+      Array.from(root.querySelectorAll('li'))
+        .map((el) => ({ el, t: normalize(el.textContent) }))
+        .filter(({ t }) => t && t !== '不限' && t !== '城市和区域' && t !== '地铁' && !/[：:]/.test(t));
+
+    const applied = [];
+    const missing = [];
+    for (const name of values.map(String)) {
+      // 每次点选后结果区会刷新、面板可能重渲染，逐个重新收集
+      const all = chips();
+      const found = all.find(({ t }) => t === name) || all.find(({ t }) => t.includes(name) || name.includes(t));
+      if (!found) {
+        missing.push(name);
+        continue;
+      }
+      if ((found.el.className || '').includes('active')) {
+        applied.push(found.t); // 已选中（上个关键词遗留），不再点以免反而取消
+        continue;
+      }
+      await humanClick(found.el);
+      applied.push(found.t);
+      await waitFor(() => getJobCards().length > 0, { timeout: 6000 });
+    }
+    if (applied.length === 0) {
+      log(`"区域"里没有找到「${values.join('、')}」中的任何一项，保持不限`, 'warn');
+    } else {
+      log(`已应用区域筛选：${applied.join('、')}${missing.length ? `（未找到：${missing.join('、')}）` : ''}`);
+    }
+    return true;
+  }
+
   function isCardAlreadyChatted(card) {
     const text = card.textContent || '';
     return SEL.alreadyChattedTextHints.some((hint) => text.includes(hint));
@@ -427,7 +505,7 @@
     if (!minK && !maxK) return; // 用户没设置薪资范围，保持"不限"
     if (!PARSE_SALARY) return;
 
-    const trigger = findByText(document, 'div, span, button, a', SEL.salaryFilterTriggerTexts);
+    const trigger = findFilterTrigger(SEL.salaryFilterTriggerTexts);
     if (!trigger) {
       log('未找到"薪资待遇"筛选按钮，跳过原生筛选设置（仍会按薪资对已加载的结果做二次过滤）', 'warn');
       return;
@@ -440,14 +518,14 @@
       log('薪资筛选面板未出现（页面结构可能已改版），跳过原生筛选设置', 'warn');
       return;
     }
-    const optionEls = queryAllFirst(panel, SEL.filterOptionItem).filter((el) => (el.textContent || '').trim());
+    const optionEls = collectFilterOptions(panel);
 
     const lo = minK || 0;
     const hi = maxK || Infinity;
     let bestEl = null;
     let bestOverlap = -Infinity;
-    for (const el of optionEls) {
-      const range = PARSE_SALARY(el.textContent.trim());
+    for (const { el, t } of optionEls) {
+      const range = PARSE_SALARY(t);
       if (!range) continue;
       const overlap = Math.min(range.max, hi) - Math.max(range.min, lo);
       if (overlap > bestOverlap) {
@@ -478,7 +556,7 @@
   async function applyMultiSelectFilter(triggerTexts, values, filterLabel) {
     if (!values || values.length === 0) return; // 用户没填，保持"不限"
 
-    const trigger = findByText(document, 'div, span, button, a', triggerTexts);
+    const trigger = findFilterTrigger(triggerTexts);
     if (!trigger) {
       log(`未找到"${filterLabel}"筛选按钮，跳过原生筛选${filterLabel === '区域' ? '（仍会对卡片上的区域文字做二次过滤）' : ''}`, 'warn');
       return;
@@ -495,16 +573,16 @@
     const missing = [];
     for (const name of values) {
       // 每次勾选后面板可能重新渲染，逐个重新收集选项更稳
-      const optionEls = queryAllFirst(panel, SEL.filterOptionItem).filter((el) => (el.textContent || '').trim());
+      const optionEls = collectFilterOptions(panel);
       const target =
-        optionEls.find((el) => el.textContent.trim() === name) ||
-        optionEls.find((el) => el.textContent.trim().includes(name));
+        optionEls.find(({ t }) => t === name) ||
+        optionEls.find(({ t }) => t.includes(name) || name.includes(t));
       if (!target) {
         missing.push(name);
         continue;
       }
-      await humanClick(target);
-      applied.push(target.textContent.trim());
+      await humanClick(target.el);
+      applied.push(target.t);
       await sleep(randomDelay(200, 450));
     }
 
@@ -524,7 +602,7 @@
   async function selectDropdownFilterByText(triggerTexts, desiredText, filterLabel) {
     if (!desiredText) return; // "不限"，不调整
 
-    const trigger = findByText(document, 'div, span, button, a', triggerTexts);
+    const trigger = findFilterTrigger(triggerTexts);
     if (!trigger) {
       log(`未找到"${filterLabel}"筛选按钮，跳过`, 'warn');
       return;
@@ -542,11 +620,11 @@
       log(`"${filterLabel}"筛选面板未出现（页面结构可能已改版），跳过该筛选`, 'warn');
       return;
     }
-    const optionEls = queryAllFirst(panel, SEL.filterOptionItem).filter((el) => (el.textContent || '').trim());
+    const optionEls = collectFilterOptions(panel);
 
     const target =
-      optionEls.find((el) => el.textContent.trim() === desiredText) ||
-      optionEls.find((el) => el.textContent.trim().includes(desiredText));
+      optionEls.find(({ t }) => t === desiredText) ||
+      optionEls.find(({ t }) => t.includes(desiredText) || desiredText.includes(t));
 
     if (!target) {
       log(`"${filterLabel}"筛选选项里没有找到「${desiredText}」，跳过（可能选项文案与页面实际不一致，可在 selectors.js 里核对）`, 'warn');
@@ -554,13 +632,13 @@
       return;
     }
 
-    await humanClick(target);
+    await humanClick(target.el);
 
     const confirmBtn = findByText(document, 'button, span, a', SEL.filterConfirmButtonTexts);
     if (confirmBtn) await humanClick(confirmBtn);
 
     await waitFor(() => getJobCards().length > 0, { timeout: 6000 });
-    log(`已应用"${filterLabel}"筛选：${desiredText}`);
+    log(`已应用"${filterLabel}"筛选：${target.t}`);
   }
 
   // 在弹窗容器内按文案找关闭按钮。"关闭/取消/知道了"这类词太常见，此前
@@ -1327,7 +1405,11 @@
       await applySalaryFilter(config.salaryMin, config.salaryMax);
       if (state.stopRequested) return;
     }
-    await applyMultiSelectFilter(SEL.districtFilterTriggerTexts, config.districts, '区域');
+    // 新版页面的「工作区域」是常驻行内选择器，优先直接点选区县 chip；
+    // 旧版页面（无该结构）回退成"点开「区域」下拉勾选"的老流程
+    if (!(await applyDistrictFilterInline(config.districts))) {
+      await applyMultiSelectFilter(SEL.districtFilterTriggerTexts, config.districts, '区域');
+    }
     if (state.stopRequested) return;
     await applyMultiSelectFilter(SEL.industryFilterTriggerTexts, config.industries, '行业');
     if (state.stopRequested) return;
