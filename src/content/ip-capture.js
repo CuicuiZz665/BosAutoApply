@@ -31,8 +31,14 @@
     try {
       var u = String(url);
       var b = String(body);
-      // 只收两类：响应体里带 IP 属地字样的，或 URL 里带 boss 的接口
-      if (!/属地|ipLocation|ipProvince|ipCity/i.test(b) && !/boss/i.test(u)) return;
+      // 只收三类：响应体里带 IP 属地字样的、字段名形如 "ip":"xx" 的，
+      // 或 URL 里带 boss/profile 的接口（宁可多收，事后人工分辨）
+      if (
+        !/属地|ipLocation|ipProvince|ipCity|"ip"\s*:/i.test(b) &&
+        !/boss|profile|geek\/user/i.test(u)
+      ) {
+        return;
+      }
       if (!b || b.length > 200000) return;
       var arr = read();
       var sig = u + '|' + b.slice(0, 120);
