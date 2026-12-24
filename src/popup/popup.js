@@ -571,6 +571,90 @@ async function init() {
   document.getElementById('followup-run-btn').addEventListener('click', triggerFollowupNow);
   els.loadDistrictsBtn.addEventListener('click', loadDistrictOptions);
 
+  // 调试（临时）：抓取 HR 主页的数据接口。BOSS 打开 DevTools 会被踢下线，
+  // 无法用控制台抓包，所以由 ip-capture.js（主世界、随页面加载）静默记录
+  // 含 IP 属地/招聘者信息的接口响应到 localStorage，这里读取汇总并复制。
+  // 用法：先在页面上正常点开一个 HR 的主页（显示"IP属地"那个页面），再点本按钮。
+  document.getElementById('capture-ip-btn').addEventListener('click', async () => {
+    const btn = document.getElementById('capture-ip-btn');
+    const resultBox = els.diagnoseResult;
+    resultBox.classList.remove('hidden');
+    resultBox.textContent = '⏳ 正在汇总捕获结果...';
+    const tabs = await chrome.tabs.query({ url: 'https://www.zhipin.com/*' });
+    if (tabs.length === 0) {
+      resultBox.textContent = '❌ 没找到 BOSS 直聘的标签页。请先打开 BOSS 页面，刷新一次，点开一个 HR 的主页后再点此按钮。';
+      return;
+    }
+    const dumps = [];
+    for (const t of tabs.slice(0, 6)) {
+      try {
+        const [res] = await chrome.scripting.executeScript({
+          target: { tabId: t.id },
+          func: () => {
+            const out = { page: location.href.slice(0, 160), domIp: null, apiUrls: [], capture: [] };
+            // localStorage 与页面同源共享：任何 BOSS 标签页都能读到捕获记录
+            try {
+              out.capture = JSON.parse(localStorage.getItem('ba_ip_capture') || '[]');
+            } catch (_e) {
+              out.capture = [];
+            }
+            // 当前页面 DOM 上的"IP属地"文字及其所在结构（HR 主页上才有）
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              if (/IP\s*属地/.test(node.textContent || '')) {
+                const el = node.parentElement;
+                out.domIp = {
+                  text: (node.textContent || '').trim().slice(0, 40),
+                  html: el ? el.outerHTML.slice(0, 400) : null,
+                  parentCls: el && el.parentElement ? el.parentElement.className : null
+                };
+                break;
+              }
+            }
+            // 本页加载过的接口 URL（不含响应体，用于兜底定位）
+            const seen = new Set();
+            for (const e of performance.getEntriesByType('resource')) {
+              if (/zhipin\.com\/.*(wapi|api).*\.json/.test(e.name) && !seen.has(e.name)) {
+                seen.add(e.name);
+                out.apiUrls.push(e.name.slice(0, 220));
+              }
+              if (out.apiUrls.length >= 60) break;
+            }
+            return out;
+          }
+        });
+        if (res && res.result) dumps.push(res.result);
+      } catch (_e) {
+        /* 单个标签页失败不影响其他 */
+      }
+    }
+    const merged = { pages: dumps.map((d) => d.page) };
+    merged.captured = [];
+    const sigSeen = new Set();
+    for (const d of dumps) {
+      for (const c of d.capture || []) {
+        if (!sigSeen.has(c.sig)) {
+          sigSeen.add(c.sig);
+          merged.captured.push(c);
+        }
+      }
+    }
+    merged.domIp = dumps.map((d) => d.domIp).filter(Boolean);
+    merged.apiUrls = dumps.flatMap((d) => d.apiUrls || []).slice(0, 80);
+    const text = JSON.stringify(merged, null, 2);
+    resultBox.textContent = text;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (_e) {
+      /* 剪贴板不可用时降级为手动复制 */
+    }
+    btn.textContent = copied ? '✅ 已复制，去粘贴给助手' : '🧪 请手动复制框内文字';
+    setTimeout(() => (btn.textContent = '🧪 抓HR接口'), 4000);
+  });
+
   // 复制最近一次任务的运行日志（与一键诊断同款的反馈入口）
   document.getElementById('copy-log-btn').addEventListener('click', async () => {
     const btn = document.getElementById('copy-log-btn');

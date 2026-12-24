@@ -38,6 +38,16 @@
         "src/content/chat.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.zhipin.com/*"
+      ],
+      "js": [
+        "src/content/ip-capture.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
     }
   ]
 }
