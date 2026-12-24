@@ -396,7 +396,13 @@
 
     await humanClick(trigger);
 
-    const panel = await waitFor(() => queryFirst(document, SEL.filterDropdownPanel), { timeout: 3000 }) || document;
+    // 面板没出现（改版/加载慢）就跳过该筛选。此前回退成整个 document，
+    // 选项匹配会在全页面的 li/a 里进行，可能点到导航链接造成意外跳转。
+    const panel = await waitFor(() => queryFirst(document, SEL.filterDropdownPanel), { timeout: 3000 });
+    if (!panel) {
+      log('薪资筛选面板未出现（页面结构可能已改版），跳过原生筛选设置', 'warn');
+      return;
+    }
     const optionEls = queryAllFirst(panel, SEL.filterOptionItem).filter((el) => (el.textContent || '').trim());
 
     const lo = minK || 0;
@@ -442,7 +448,12 @@
     }
 
     await humanClick(trigger);
-    const panel = await waitFor(() => queryFirst(document, SEL.filterDropdownPanel), { timeout: 3000 }) || document;
+    // 同 applySalaryFilter：面板未出现直接跳过，绝不回退成整个 document
+    const panel = await waitFor(() => queryFirst(document, SEL.filterDropdownPanel), { timeout: 3000 });
+    if (!panel) {
+      log(`"${filterLabel}"筛选面板未出现（页面结构可能已改版），跳过该筛选`, 'warn');
+      return;
+    }
 
     const applied = [];
     const missing = [];
@@ -491,7 +502,12 @@
 
     await humanClick(trigger);
 
-    const panel = await waitFor(() => queryFirst(document, SEL.filterDropdownPanel), { timeout: 3000 }) || document;
+    // 同上：面板未出现直接跳过，绝不回退成整个 document
+    const panel = await waitFor(() => queryFirst(document, SEL.filterDropdownPanel), { timeout: 3000 });
+    if (!panel) {
+      log(`"${filterLabel}"筛选面板未出现（页面结构可能已改版），跳过该筛选`, 'warn');
+      return;
+    }
     const optionEls = queryAllFirst(panel, SEL.filterOptionItem).filter((el) => (el.textContent || '').trim());
 
     const target =
@@ -513,11 +529,27 @@
     log(`已应用"${filterLabel}"筛选：${desiredText}`);
   }
 
+  // 在弹窗容器内按文案找关闭按钮。"关闭/取消/知道了"这类词太常见，此前
+  // 全文档包含式匹配（候选还含 div）会命中顶部导航、筛选栏等处的同名元素，
+  // 且每个职位处理前都会跑一次；一旦误点的元素处理器用 location.href 跳转
+  // （不受 click 守卫拦截，同 v0.2.4 事故根因），整页跳走任务即毁。
+  // 现在只认弹窗容器内的 button/span/a/i——真实弹窗按钮没有渲染成 div 的。
+  function findGenericDialogCloseByText() {
+    const candidates = Array.from(document.querySelectorAll('button, span, a, i'));
+    return (
+      candidates.find((el) => {
+        if (!isVisible(el)) return false;
+        if (!el.closest(DIALOG_CONTAINER_SEL)) return false;
+        return SEL.genericDialogCloseTexts.some((needle) => (el.textContent || '').trim().includes(needle));
+      }) || null
+    );
+  }
+
   // 清掉可能挡在流程中间的通用弹窗（完善简历提示、活动广告等）。
   // 专门处理"已向BOSS发送消息"确认框的逻辑在 sendGreeting 里，这里只处理其余的。
   // 只点"当前可见"的关闭按钮——弹窗关闭后仍挂载在 DOM 里的隐藏按钮不碰。
   async function dismissGenericDialog() {
-    const closeBtn = findByText(document, 'button, span, a, i, div', SEL.genericDialogCloseTexts);
+    const closeBtn = findGenericDialogCloseByText();
     if (closeBtn) {
       await humanClick(closeBtn);
       return true;
@@ -552,11 +584,15 @@
     }
   }
 
-  // 目标是否会让整页离开职位搜索页（跨站一律拦；站内只放行 /web/geek/job*，
-  // 前缀匹配同时覆盖旧版 /job 与新版 /jobs 两个路径）
+  // 目标是否会让整页离开职位搜索页（跨站一律拦；站内只放行搜索页本身：
+  // 旧版 /web/geek/job 与新版 /web/geek/jobs，含其子路径）。此前用
+  // startsWith('/web/geek/job') 前缀匹配，/web/geek/job_detail/、
+  // /web/geek/job-xxx 等同前缀路径会被放行，守卫存在盲区。
+  const JOB_PAGE_PATH_RE = /^\/web\/geek\/jobs?(?:\/|$)/;
+
   function wouldLeaveJobPage(url) {
     if (url.origin !== window.location.origin) return true;
-    return !url.pathname.startsWith('/web/geek/job');
+    return !JOB_PAGE_PATH_RE.test(url.pathname);
   }
 
   // "已向BOSS发送消息"弹窗里，"继续沟通"能否安全点击以补发自定义话术：
@@ -1551,6 +1587,7 @@
       encryptJobIdFromCard,
       lookupJobData,
       findDialogWithButtons,
+      findGenericDialogCloseByText,
       chatParamsFromAnchor,
       resolvedHref,
       wouldLeaveJobPage,
