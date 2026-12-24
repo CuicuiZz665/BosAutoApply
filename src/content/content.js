@@ -350,6 +350,45 @@
     return true;
   }
 
+  // 点开筛选下拉，返回"真正弹出来的那个面板"。
+  // 不能直接取全文档第一个 .filter-panel：职位搜索页有一排常驻可见的
+  // 职位类别快捷栏同样命中这组选择器且 DOM 更靠前，谁先点开筛选都会
+  // 读到它（popup 的「读取区县」曾因此把职位类别当成区县列出来）。
+  // 策略：记录点击前就可见的面板，优先取点击后"新变可见"的那一个；
+  // 一个都没等到（页面复用同一个面板元素换内容）时，退回位于触发
+  // 按钮下方、水平距离最近的可见面板。
+  async function openFilterPanel(trigger) {
+    const visiblePanels = () => {
+      const found = [];
+      for (const sel of SEL.filterDropdownPanel) {
+        for (const el of document.querySelectorAll(sel)) {
+          if (isVisible(el)) found.push(el);
+        }
+      }
+      return found;
+    };
+
+    const before = new Set(visiblePanels());
+    await humanClick(trigger);
+
+    const fresh = await waitFor(() => visiblePanels().find((el) => !before.has(el)) || null, { timeout: 3000 });
+    if (fresh) return fresh;
+
+    const tr = trigger.getBoundingClientRect();
+    let best = null;
+    let bestDist = Infinity;
+    for (const el of visiblePanels()) {
+      const r = el.getBoundingClientRect();
+      if (r.top < tr.bottom - 20) continue; // 下拉面板应出现在触发按钮下方
+      const dist = Math.hypot(r.left + r.width / 2 - (tr.left + tr.width / 2), r.top - tr.bottom);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = el;
+      }
+    }
+    return best;
+  }
+
   function isCardAlreadyChatted(card) {
     const text = card.textContent || '';
     return SEL.alreadyChattedTextHints.some((hint) => text.includes(hint));
@@ -394,11 +433,9 @@
       return;
     }
 
-    await humanClick(trigger);
-
-    // 面板没出现（改版/加载慢）就跳过该筛选。此前回退成整个 document，
-    // 选项匹配会在全页面的 li/a 里进行，可能点到导航链接造成意外跳转。
-    const panel = await waitFor(() => queryFirst(document, SEL.filterDropdownPanel), { timeout: 3000 });
+    // 面板没出现（改版/加载慢）就跳过该筛选。openFilterPanel 只认
+    // 点开后新弹出的面板，不会误读页面上常驻的职位类别栏。
+    const panel = await openFilterPanel(trigger);
     if (!panel) {
       log('薪资筛选面板未出现（页面结构可能已改版），跳过原生筛选设置', 'warn');
       return;
@@ -447,9 +484,8 @@
       return;
     }
 
-    await humanClick(trigger);
     // 同 applySalaryFilter：面板未出现直接跳过，绝不回退成整个 document
-    const panel = await waitFor(() => queryFirst(document, SEL.filterDropdownPanel), { timeout: 3000 });
+    const panel = await openFilterPanel(trigger);
     if (!panel) {
       log(`"${filterLabel}"筛选面板未出现（页面结构可能已改版），跳过该筛选`, 'warn');
       return;
@@ -500,10 +536,8 @@
       return;
     }
 
-    await humanClick(trigger);
-
     // 同上：面板未出现直接跳过，绝不回退成整个 document
-    const panel = await waitFor(() => queryFirst(document, SEL.filterDropdownPanel), { timeout: 3000 });
+    const panel = await openFilterPanel(trigger);
     if (!panel) {
       log(`"${filterLabel}"筛选面板未出现（页面结构可能已改版），跳过该筛选`, 'warn');
       return;

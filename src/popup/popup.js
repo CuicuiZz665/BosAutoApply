@@ -198,18 +198,47 @@ async function loadDistrictOptions() {
           }
           return [];
         };
-        const trigger = Array.from(document.querySelectorAll('div, span, button, a'))
-          .filter(isVisible)
-          .find((el) => {
+        const visiblePanels = () => {
+          const found = [];
+          for (const s of PANEL_SELS) {
+            for (const el of document.querySelectorAll(s)) {
+              if (isVisible(el)) found.push(el);
+            }
+          }
+          return found;
+        };
+        const candidates = Array.from(document.querySelectorAll('div, span, button, a')).filter(isVisible);
+        const trigger =
+          candidates.find((el) => (el.textContent || '').trim() === '区域') ||
+          candidates.find((el) => {
             const t = (el.textContent || '').trim();
             return t.includes('区域') && t.length <= 6;
           });
         if (!trigger) return { error: '页面上没找到「区域」筛选按钮' };
+        // 记下点开前就可见的面板：真正的区县面板应当是"新弹出来"的那一个。
+        // 此前直接取全文档第一个可见 .filter-panel，会命中页面上常驻可见、
+        // DOM 更靠前的职位类别/行业栏，把职位类别当区县读出来。
+        const before = new Set(visiblePanels());
         trigger.click();
         let panel = null;
         for (let i = 0; i < 12 && !panel; i += 1) {
           await sleep(250);
-          panel = PANEL_SELS.map((s) => document.querySelector(s)).find(isVisible) || null;
+          panel = visiblePanels().find((el) => !before.has(el)) || null;
+        }
+        if (!panel) {
+          // 页面复用同一个面板元素换内容时不会出现"新"面板：
+          // 退回位于触发按钮下方、水平距离最近的可见面板。
+          const tr = trigger.getBoundingClientRect();
+          let bestDist = Infinity;
+          for (const el of visiblePanels()) {
+            const r = el.getBoundingClientRect();
+            if (r.top < tr.bottom - 20) continue; // 下拉面板应出现在触发按钮下方
+            const dist = Math.hypot(r.left + r.width / 2 - (tr.left + tr.width / 2), r.top - tr.bottom);
+            if (dist < bestDist) {
+              bestDist = dist;
+              panel = el;
+            }
+          }
         }
         if (!panel) {
           trigger.click();
@@ -222,6 +251,11 @@ async function loadDistrictOptions() {
         trigger.click(); // 原样收起：不点任何选项，不改变页面上现有筛选
         await sleep(300);
         const uniq = Array.from(new Set(options)).filter((t) => t !== '不限' && t.length <= 12);
+        // 面板认错的兜底校验：区县列表里理应至少有一项带"区/县"字样，
+        // 否则宁可报错也不把别的筛选选项当成区县渲染出来。
+        if (!uniq.some((t) => /区|县|旗/.test(t))) {
+          return { error: `读到的面板内容不像区县列表（第一项是「${uniq[0] || '空'}」），页面可能已改版` };
+        }
         return { options: uniq };
       }
     });
