@@ -14,20 +14,73 @@ let latestState = {
 // 整页跳转/刷新）任务就无声死亡——这里记录 tabId 用于把中断显式化。
 let lastProgressTabId = null;
 
-function markInterrupted(reason) {
+// 常用语补发：已有消息页就唤醒它运行，没有就在后台开一个（不抢焦点；
+// chat.js 加载后 4 秒自动开始补发）。投递刚结束时会话列表可能还没渲染出
+// 新会话，先等几秒再触发。
+function scheduleChatFollowup() {
+  setTimeout(() => {
+    chrome.tabs
+      .query({ url: 'https://www.zhipin.com/web/geek/chat*' })
+      .then(async (tabs) => {
+        if (tabs.length > 0) {
+          const res = await chrome.tabs.sendMessage(tabs[0].id, { type: 'BA_FOLLOWUP_RUN' }).catch(() => null);
+          if (!res || !res.ok) {
+            // 兜底刷新限频：同一标签 60 秒内最多强制刷新一次。消息页脚本
+            // 失联（扩展重载后旧标签未注入）时每次任务结束都会走到这里，
+            // 不限频的话消息页会被反复 reload，用户看到页面"一直闪"
+            const tabId = tabs[0].id;
+            const now = Date.now();
+            if (now - (followupReloadAt.get(tabId) || 0) >= 60000) {
+              followupReloadAt.set(tabId, now);
+              // 扩展刷新后，旧消息页标签里没有内容脚本（消息无人接收）：
+              // 设强制标记并刷新该页，脚本注入后自动开始补发
+              await chrome.scripting
+                .executeScript({
+                  target: { tabId },
+                  func: () => sessionStorage.setItem('ba_followup_force', '1')
+                })
+                .catch(() => null);
+              await chrome.tabs.reload(tabId).catch(() => null);
+            }
+          }
+        } else {
+          await chrome.tabs.create({ url: 'https://www.zhipin.com/web/geek/chat', active: false });
+        }
+      })
+      .catch(() => {
+        /* 定时器内的触发失败无需应答 */
+      });
+  }, 8000);
+}
+
+function markInterrupted(reason, { final = false } = {}) {
   if (!latestState.running) return;
+  // final = 这次中断后不会再自动续跑（续跑达上限/标签页被关）：
+  // 若中断前已有投出且开启了常用语补发，由这里兜底触发一次补发——
+  // 正常路径的补发在职位页脚本的收尾块里，页面被打断销毁时走不到。
+  const shouldFollowup =
+    final &&
+    !pendingResume &&
+    (latestState.appliedCount || 0) > 0 &&
+    latestState.config &&
+    latestState.config.followUpPhrase !== false;
+  const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
   latestState = {
     ...latestState,
     running: false,
     log: [
       ...(latestState.log || []),
-      { time: new Date().toLocaleTimeString('zh-CN', { hour12: false }), message: reason, level: 'error' }
+      { time: now, message: reason, level: 'error' },
+      ...(shouldFollowup
+        ? [{ time: now, message: '已触发常用语补发：后台消息页将自动发送常用语第一条（结果见「招呼语」卡片）', level: 'info' }]
+        : [])
     ]
   };
   chrome.storage.local.set({ ba_latest_state: latestState }).catch(() => {});
   if (lastProgressTabId != null) {
     chrome.action.setBadgeText({ text: '', tabId: lastProgressTabId }).catch(() => {});
   }
+  if (shouldFollowup) scheduleChatFollowup();
 }
 
 // 页面销毁 = 任务中断。没有这些监听的话，background 缓存的快照会永远
@@ -43,9 +96,9 @@ const MAX_AUTO_RESUME = 3;
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (tabId !== lastProgressTabId) return;
-  markInterrupted('⚠️ 任务中断：Boss 页面标签被关闭（任务随页面销毁，需要重新启动）');
-  lastProgressTabId = null;
   pendingResume = null;
+  markInterrupted('⚠️ 任务中断：Boss 页面标签被关闭（任务随页面销毁，需要重新启动）', { final: true });
+  lastProgressTabId = null;
 });
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (tabId !== lastProgressTabId) return;
@@ -63,7 +116,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
       markInterrupted(`⚠️ 任务中断：Boss 页面发生整页跳转或刷新（多为风控触发，页面加载完成后将自动续跑，第 ${resumeCount}/${MAX_AUTO_RESUME} 次）`);
     } else {
       pendingResume = null;
-      markInterrupted('⚠️ 任务中断：Boss 页面发生整页跳转或刷新，自动续跑已达上限，需要手动重新启动（建议拉大投递间隔后再试）');
+      markInterrupted('⚠️ 任务中断：Boss 页面发生整页跳转或刷新，自动续跑已达上限，需要手动重新启动（建议拉大投递间隔后再试）', { final: true });
     }
   }
   if (info.status === 'complete' && pendingResume && pendingResume.tabId === tabId) {
@@ -235,43 +288,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true; // 异步响应
     }
 
-    // 常用语补发：投递任务结束后由职位页脚本触发。已有消息页就唤醒它运行，
-    // 没有就在后台开一个（不抢焦点；chat.js 加载后 4 秒自动开始补发）
+    // 常用语补发：投递任务结束后由职位页脚本触发（中断兜底触发见 markInterrupted）
     if (message.type === 'BA_OPEN_CHAT_FOLLOWUP') {
-      // 投递刚结束时会话列表可能还没渲染出新会话，先等几秒再触发补发
-      setTimeout(() => {
-        chrome.tabs
-          .query({ url: 'https://www.zhipin.com/web/geek/chat*' })
-          .then(async (tabs) => {
-            if (tabs.length > 0) {
-              const res = await chrome.tabs.sendMessage(tabs[0].id, { type: 'BA_FOLLOWUP_RUN' }).catch(() => null);
-              if (!res || !res.ok) {
-                // 兜底刷新限频：同一标签 60 秒内最多强制刷新一次。消息页脚本
-                // 失联（扩展重载后旧标签未注入）时每次任务结束都会走到这里，
-                // 不限频的话消息页会被反复 reload，用户看到页面"一直闪"
-                const tabId = tabs[0].id;
-                const now = Date.now();
-                if (now - (followupReloadAt.get(tabId) || 0) >= 60000) {
-                  followupReloadAt.set(tabId, now);
-                  // 扩展刷新后，旧消息页标签里没有内容脚本（消息无人接收）：
-                  // 设强制标记并刷新该页，脚本注入后自动开始补发
-                  await chrome.scripting
-                    .executeScript({
-                      target: { tabId },
-                      func: () => sessionStorage.setItem('ba_followup_force', '1')
-                    })
-                    .catch(() => null);
-                  await chrome.tabs.reload(tabId).catch(() => null);
-                }
-              }
-            } else {
-              await chrome.tabs.create({ url: 'https://www.zhipin.com/web/geek/chat', active: false });
-            }
-          })
-          .catch(() => {
-            /* 定时器内的触发失败无需应答（调用方早已返回） */
-          });
-      }, 8000);
+      scheduleChatFollowup();
       sendResponse({ ok: true, scheduled: true }); // 立即应答，实际补发 8 秒后进行
       return true;
     }
