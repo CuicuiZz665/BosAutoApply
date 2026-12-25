@@ -55,7 +55,14 @@ function matchJob(job, config) {
       ? keywords.every((kw) => haystack.includes(kw))
       : keywords.some((kw) => haystack.includes(kw));
     if (!hit) {
-      return { matched: false, reason: isAllMode ? '未同时包含全部关键词' : '未命中任何关键词' };
+      // 带出当前生效的关键词：填法问题（如整句"B端产品经理"导致要求连续匹配）
+      // 在日志里一眼可见，不用反推配置
+      return {
+        matched: false,
+        reason: isAllMode
+          ? `未同时包含全部关键词（需含：${keywords.join('、')}）`
+          : `未命中任何关键词（需含其一：${keywords.join('、')}）`
+      };
     }
   }
 
