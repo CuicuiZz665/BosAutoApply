@@ -1069,6 +1069,59 @@
     return collected;
   }
 
+  // 拉单个职位的职位描述（详情接口，页面点开卡片时自己就会调它，
+  // 频率与正常浏览一致）。新版卡片上没有描述，描述级过滤都靠这里。
+  // 失败返回空串（调用方按"宁漏勿误跳"放行）。
+  async function fetchJobDescription(jobData) {
+    try {
+      const qs = new URLSearchParams({ securityId: jobData.securityId || '' });
+      if (jobData.lid) qs.set('lid', jobData.lid);
+      const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+      const token = readCookie('bst');
+      if (token) headers.Zp_token = token;
+      const res = await fetch(`/wapi/zpgeek/job/detail.json?${qs.toString()}`, {
+        credentials: 'include',
+        headers
+      });
+      if (!res.ok) return '';
+      const data = await res.json().catch(() => null);
+      const ji = (data && data.zpData && data.zpData.jobInfo) || {};
+      return ji.postDescription || ji.jobDescription || ji.describe || '';
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  // 投递前的内容过滤：先查职位名/标签（不拉接口），再拉职位描述查
+  // "外派/驻场/外包"特征词表与用户的排除关键词（后者此前只匹配卡片上的
+  // 名称/标签，新版卡片没有描述，描述级排除实际一直没生效——这里补上）。
+  // 返回跳过原因，空 = 放行。
+  async function checkJobContentFilters(jobData, info, cfg) {
+    const wantKeywords = cfg.skipOutsourceKeywords;
+    const wantExclude = Array.isArray(cfg.excludeKeywords) && cfg.excludeKeywords.length > 0;
+    if (!wantKeywords && !wantExclude) return '';
+    const hitOf = (text, words) => {
+      const lower = text.toLowerCase();
+      return words.find((w) => text.includes(w) || lower.includes(String(w).toLowerCase()));
+    };
+    // 快路径：特征词先查职位名+标签（"招聘专员（外包）"这类岗位名直接标）
+    if (wantKeywords) {
+      const hit = hitOf(`${info.title} ${info.tagsText}`, OUTSOURCING_KEYWORDS);
+      if (hit) return `职位名含特征词「${hit}」（外派/驻场/外包类岗位）`;
+    }
+    const desc = await fetchJobDescription(jobData);
+    if (!desc) return '';
+    if (wantKeywords) {
+      const hit = hitOf(desc, OUTSOURCING_KEYWORDS);
+      if (hit) return `职位描述含特征词「${hit}」（外派/驻场/外包类岗位）`;
+    }
+    if (wantExclude) {
+      const hit = hitOf(desc, cfg.excludeKeywords);
+      if (hit) return `职位描述含排除词「${hit}」`;
+    }
+    return '';
+  }
+
   async function refreshJobDataMap() {
     if (jobDataMapLoading) return jobDataMapLoading;
     jobDataMapLoading = (async () => {
@@ -1233,6 +1286,11 @@
       jobData = lookupJobData(encryptId, info);
     }
     if (jobData) {
+      // 投递前内容过滤：读职位描述查特征词/排除词（新版卡片上没有描述）
+      const contentReason = await checkJobContentFilters(jobData, info, cfg);
+      if (contentReason) {
+        return { ok: false, contentSkipped: true, reason: contentReason };
+      }
       return startChatViaApi(jobData);
     }
 
@@ -1567,6 +1625,12 @@
             seen.add(info.jobId);
             await markSeen(info.jobId);
             log(`《${info.title}》@${info.company}：${result.reason}，按已沟通跳过`);
+          } else if (result.contentSkipped) {
+            // 内容过滤命中（描述含特征词/排除词）：按确定跳过处理
+            state.skippedCount += 1;
+            seen.add(info.jobId);
+            await markSeen(info.jobId);
+            log(`跳过《${info.title}》@${info.company}：${result.reason}`);
           } else if (result.limited) {
             // 平台限制/风控：停止整个任务，避免继续请求加重风控
             state.errorCount += 1;

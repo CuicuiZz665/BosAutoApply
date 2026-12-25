@@ -26,6 +26,7 @@ const els = {
   followupPhrase: document.getElementById('followup-phrase'),
   skipProxyJobs: document.getElementById('skip-proxy-jobs'),
   skipOutsourcing: document.getElementById('skip-outsourcing'),
+  skipOutsourceKeywords: document.getElementById('skip-outsource-keywords'),
   followupStatus: document.getElementById('followup-status'),
   maxApplications: document.getElementById('maxApplications'),
   minDelay: document.getElementById('minDelay'),
@@ -54,7 +55,8 @@ function refreshGroupBadges() {
     ).length +
     [els.excludeKeywords, els.excludeCompanies].filter((el) => el.value.trim()).length +
     (els.skipProxyJobs.checked ? 1 : 0) +
-    (els.skipOutsourcing.checked ? 1 : 0);
+    (els.skipOutsourcing.checked ? 1 : 0) +
+    (els.skipOutsourceKeywords.checked ? 1 : 0);
   els.filterBadge.textContent = filterCount > 0 ? `${filterCount} 项已设` : '';
 
   const rhythmCustomized =
@@ -91,6 +93,7 @@ function readConfigFromForm() {
     followUpPhrase: els.followupPhrase.checked,
     skipProxyJobs: els.skipProxyJobs.checked,
     skipOutsourcing: els.skipOutsourcing.checked,
+    skipOutsourceKeywords: els.skipOutsourceKeywords.checked,
     maxApplications: Math.min(200, Math.max(1, Number(els.maxApplications.value) || 20)),
     minDelayMs: Math.max(1000, (Number(els.minDelay.value) || 3) * 1000),
     maxDelayMs: Math.max(1000, (Number(els.maxDelay.value) || 8) * 1000)
@@ -115,6 +118,7 @@ function writeConfigToForm(config) {
   els.followupPhrase.checked = config.followUpPhrase !== false; // 默认开启
   els.skipProxyJobs.checked = !!config.skipProxyJobs;
   els.skipOutsourcing.checked = !!config.skipOutsourcing;
+  els.skipOutsourceKeywords.checked = !!config.skipOutsourceKeywords;
   els.maxApplications.value = config.maxApplications || 20;
   els.minDelay.value = (config.minDelayMs || 3000) / 1000;
   els.maxDelay.value = (config.maxDelayMs || 8000) / 1000;

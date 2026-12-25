@@ -150,7 +150,11 @@
             <input type="checkbox" id="skip-outsourcing" />
             <span>跳过常见外包/驻场公司（博彦、软通动力、中软国际等名单）</span>
           </label>
-          <p class="help">外包名单在插件 src/shared/outsourcing-list.js，可自行增删；职位名/描述里的「外包、驻场、派驻」等特征词请加到上面"排除关键词"，两层一起拦</p>
+          <label class="check-row" for="skip-outsource-keywords">
+            <input type="checkbox" id="skip-outsource-keywords" />
+            <span>跳过描述含外派/驻场/外包特征词的岗位（外包、驻场、驻外、客户现场、第三方签合同、乙方等）</span>
+          </label>
+          <p class="help">外包公司与特征词名单在插件 src/shared/ 下，可自行增删；特征词在投递前拉取职位描述检查，"排除关键词"也会同时匹配职位描述</p>
         </div>
       </details>
 
