@@ -979,6 +979,26 @@
     return null;
   }
 
+  // 岗位性质过滤（在关键词匹配之前执行，省得多走一步投递流程）：
+  // 1) 外包/驻场公司名单——卡片公司名包含匹配（名单见 shared/outsourcing-list.js）
+  // 2) 代招/猎头标记（proxyJob）——接口数据里有、卡片 DOM 上没有，
+  //    复用开聊接口的 jobDataMap；数据不可用时放行（宁漏勿误跳）
+  // 返回跳过原因字符串，空 = 放行。
+  function jobNatureSkipReason(card, info, cfg) {
+    if (cfg.skipOutsourcing && info.company) {
+      const lower = info.company.toLowerCase();
+      const hit = OUTSOURCING_COMPANIES.find((name) => info.company.includes(name) || lower.includes(name.toLowerCase()));
+      if (hit) return `外包/驻场公司名单命中「${hit}」`;
+    }
+    if (cfg.skipProxyJobs) {
+      const data = lookupJobData(encryptJobIdFromCard(card), info);
+      if (data && data.proxyJob) {
+        return '代招/猎头发布的岗位（非公司直招）';
+      }
+    }
+    return '';
+  }
+
   // ---- 搜索接口路线（/wapi/zpgeek/search/joblist.json）----
   // 第三数据源：Vue jobList 与沟通链接参数都拿不到时，直接请求页面自己用的
   // 搜索列表接口。页面 URL 上带着当前搜索的全部条件（关键词/城市/筛选），
@@ -1011,7 +1031,10 @@
     encryptJobId: j.encryptJobId || j.jobId || '',
     lid: j.lid || '',
     jobName: j.jobName || '',
-    brandName: j.brandName || ''
+    brandName: j.brandName || '',
+    // 代招/猎头标记：岗位性质过滤用（卡片 DOM 上没有这个信息）
+    proxyJob: j.proxyJob || 0,
+    proxyType: j.proxyType || 0
   });
 
   // 拉取当前搜索条件下的职位列表（最多 maxPages 页，页间留出节奏防风控）
@@ -1499,6 +1522,16 @@
 
         // 从这里开始无论结果如何（跳过/成功/异常），本轮任务都不再重复处理该职位
         processedThisRun.add(info.jobId);
+
+        // 岗位性质过滤：外包公司名单 / 代招标记（在关键词匹配前执行）
+        const natureReason = jobNatureSkipReason(card, info, state.config);
+        if (natureReason) {
+          state.skippedCount += 1;
+          seen.add(info.jobId);
+          await markSeen(info.jobId);
+          log(`跳过《${info.title}》@${info.company}：${natureReason}`);
+          continue;
+        }
 
         // 实时取最新配置（popup 修改后立即生效）
         const cfg = state.config;

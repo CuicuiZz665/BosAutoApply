@@ -84,7 +84,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               encryptJobId: j.encryptJobId || j.jobId || '',
               lid: j.lid || '',
               jobName: j.jobName || '',
-              brandName: j.brandName || ''
+              brandName: j.brandName || '',
+              // 代招/猎头标记：岗位性质过滤用（卡片 DOM 上没有这个信息）
+              proxyJob: j.proxyJob || 0,
+              proxyType: j.proxyType || 0
             });
             const isJob = (j) =>
               j && typeof j === 'object' && !!(j.securityId || j.securityID) && !!(j.encryptJobId || j.jobId);

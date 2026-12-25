@@ -140,6 +140,17 @@
             </div>
           </div>
           <p class="help warn-text">排除词也会匹配职位描述，请避免过于宽泛的词</p>
+
+          <div class="sub-divider">岗位性质</div>
+          <label class="check-row" for="skip-proxy-jobs">
+            <input type="checkbox" id="skip-proxy-jobs" />
+            <span>跳过代招/猎头发布的岗位（非公司直招）</span>
+          </label>
+          <label class="check-row" for="skip-outsourcing">
+            <input type="checkbox" id="skip-outsourcing" />
+            <span>跳过常见外包/驻场公司（博彦、软通动力、中软国际等名单）</span>
+          </label>
+          <p class="help">外包名单在插件 src/shared/outsourcing-list.js，可自行增删；职位名/描述里的「外包、驻场、派驻」等特征词请加到上面"排除关键词"，两层一起拦</p>
         </div>
       </details>
 
