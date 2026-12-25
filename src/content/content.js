@@ -51,6 +51,7 @@
         appliedCount: state.appliedCount,
         skippedCount: state.skippedCount,
         errorCount: state.errorCount,
+        config: state.config, // 页面被风控整页刷新时，background 靠它自动续跑
         log: state.log.slice(-50)
       }
     }).catch(() => {});
@@ -344,6 +345,29 @@
     highlightElement(el);
     await sleep(randomDelay(250, 600));
     if (state.stopRequested) return false;
+    // BOSS 的部分交互（筛选下拉等）监听 pointerdown/mousedown 而非 click，
+    // 纯 el.click() 打不开面板（实测薪资/行业/求职类型筛选都因此静默跳过）。
+    // 这里补全真实鼠标事件序列，再走原有点击分支。
+    const rect = el.getBoundingClientRect();
+    const evtOpts = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: rect.x + rect.width / 2,
+      clientY: rect.y + rect.height / 2
+    };
+    try {
+      el.dispatchEvent(new PointerEvent('pointerdown', { ...evtOpts, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+    } catch (_e) {
+      /* 环境不支持 PointerEvent 时退化为纯 mouse 序列 */
+    }
+    el.dispatchEvent(new MouseEvent('mousedown', evtOpts));
+    try {
+      el.dispatchEvent(new PointerEvent('pointerup', { ...evtOpts, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+    } catch (_e) {
+      /* 同上 */
+    }
+    el.dispatchEvent(new MouseEvent('mouseup', evtOpts));
     if (hasJsUrlAnchorAncestor(el)) {
       // 元素自身或其祖先链上是 javascript: 链接 → 用合成鼠标事件，
       // 避免 el.click() 跟随 javascript: 地址触发 CSP 报错
@@ -1074,6 +1098,9 @@
   // 失败返回空串（调用方按"宁漏勿误跳"放行）。
   async function fetchJobDescription(jobData) {
     try {
+      // 轻微节流：与前后其他接口请求拉开间隔，降低整页请求密度
+      // （请求过密会触发 BOSS 风控让页面自己整页刷新）
+      await sleep(randomDelay(500, 1200));
       const qs = new URLSearchParams({ securityId: jobData.securityId || '' });
       if (jobData.lid) qs.set('lid', jobData.lid);
       const headers = { 'X-Requested-With': 'XMLHttpRequest' };
@@ -1769,6 +1796,18 @@
           sendResponse({ ok: false, reason: '任务已在运行中' });
           return true;
         }
+        runAutomation(message.config);
+        sendResponse({ ok: true });
+        return true;
+      }
+      if (message.type === 'BA_RESUME') {
+        // 页面被风控整页刷新后由 background 发起：接着跑同一个配置。
+        // 已投递记录持久在 chrome.storage，续跑不会重复投递。
+        if (state.running) {
+          sendResponse({ ok: false, reason: '任务已在运行中' });
+          return true;
+        }
+        log(`页面重载后自动续跑（第 ${message.resumeCount || 1} 次），继续处理剩余职位（已投递的不会重复投）`, 'warn');
         runAutomation(message.config);
         sendResponse({ ok: true });
         return true;

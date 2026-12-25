@@ -33,14 +33,43 @@ function markInterrupted(reason) {
 // 页面销毁 = 任务中断。没有这些监听的话，background 缓存的快照会永远
 // 停留在"运行中"，用户打开面板看到的是死前的遗照。
 // 注意：SPA 内部路由（自动搜索/翻页，pushState）不触发 loading，不会误报。
+//
+// 自动续跑：BOSS 风控偶发让页面自己的请求收到"环境异常"，页面脚本会
+// location.reload()，任务随页面销毁。整页刷新后 content script 会重新
+// 注入，这里在页面加载完成后把任务配置发回去接着跑（已投递记录在
+// chrome.storage 里持久保存，不会重复投递）。上限 3 次，防硬风控下死循环。
+let pendingResume = null; // { tabId, config, resumeCount }
+const MAX_AUTO_RESUME = 3;
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (tabId !== lastProgressTabId) return;
   markInterrupted('⚠️ 任务中断：Boss 页面标签被关闭（任务随页面销毁，需要重新启动）');
   lastProgressTabId = null;
+  pendingResume = null;
 });
 chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (tabId === lastProgressTabId && info.status === 'loading' && latestState.running) {
-    markInterrupted('⚠️ 任务中断：Boss 页面发生整页跳转或刷新（任务随页面销毁，需要重新启动）');
+  if (tabId !== lastProgressTabId) return;
+  if (info.status === 'loading' && latestState.running) {
+    const resumeCount = (pendingResume && pendingResume.tabId === tabId ? pendingResume.resumeCount : 0) + 1;
+    if (latestState.config && resumeCount <= MAX_AUTO_RESUME) {
+      pendingResume = { tabId, config: latestState.config, resumeCount };
+      markInterrupted(`⚠️ 任务中断：Boss 页面发生整页跳转或刷新（多为风控触发，页面加载完成后将自动续跑，第 ${resumeCount}/${MAX_AUTO_RESUME} 次）`);
+    } else {
+      pendingResume = null;
+      markInterrupted('⚠️ 任务中断：Boss 页面发生整页跳转或刷新，自动续跑已达上限，需要手动重新启动（建议拉大投递间隔后再试）');
+    }
+  }
+  if (info.status === 'complete' && pendingResume && pendingResume.tabId === tabId) {
+    const job = pendingResume;
+    pendingResume = null;
+    // 等页面脚本就绪并稍作冷却再续跑；content script 尚未就绪时补试一次
+    setTimeout(() => {
+      chrome.tabs.sendMessage(tabId, { type: 'BA_RESUME', config: job.config, resumeCount: job.resumeCount }).catch(() => {
+        setTimeout(() => {
+          chrome.tabs.sendMessage(tabId, { type: 'BA_RESUME', config: job.config, resumeCount: job.resumeCount }).catch(() => {});
+        }, 5000);
+      });
+    }, 8000);
   }
 });
 
