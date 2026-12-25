@@ -1702,7 +1702,8 @@
     }
   }
 
-  async function runAutomation(config) {
+  // resume 参数（自动续跑时传入）：计数从上次中断处继续，而不是从 0 重新计
+  async function runAutomation(config, resume) {
     if (!SEL || !MATCH) {
       log('脚本依赖未正确加载（selectors.js / matcher.js），请检查扩展是否完整安装', 'error');
       state.running = false;
@@ -1713,16 +1714,23 @@
     state.running = true;
     state.stopRequested = false;
     state.config = config;
-    state.appliedCount = 0;
-    state.skippedCount = 0;
-    state.errorCount = 0;
+    state.appliedCount = (resume && resume.priorApplied) || 0;
+    state.skippedCount = (resume && resume.priorSkipped) || 0;
+    state.errorCount = (resume && resume.priorError) || 0;
     state.log = [];
     state.apiResponseLogged = false;
 
     // 任务期间开启防跳转守卫：拦截一切会离开职位搜索页的整页跳转
     // （点"立即沟通/继续沟通"后跳消息页会直接弄死任务），结束后卸载
     installNavGuard();
-    log('开始自动投递任务（已开启防跳转保护，任务期间页面将锁定在职位搜索页）');
+    if (resume) {
+      log(
+        `页面重载后自动续跑（第 ${resume.count || 1} 次），计数接着上次中断继续（已投 ${state.appliedCount} · 已跳过 ${state.skippedCount}，已投过的不会重复投）`,
+        'warn'
+      );
+    } else {
+      log('开始自动投递任务（已开启防跳转保护，任务期间页面将锁定在职位搜索页）');
+    }
 
     try {
       const seen = await loadSeenIds();
@@ -1802,13 +1810,18 @@
       }
       if (message.type === 'BA_RESUME') {
         // 页面被风控整页刷新后由 background 发起：接着跑同一个配置。
-        // 已投递记录持久在 chrome.storage，续跑不会重复投递。
+        // 已投递记录持久在 chrome.storage，续跑不会重复投递；
+        // 计数也从上次中断处继续（由 runAutomation 内部处理）。
         if (state.running) {
           sendResponse({ ok: false, reason: '任务已在运行中' });
           return true;
         }
-        log(`页面重载后自动续跑（第 ${message.resumeCount || 1} 次），继续处理剩余职位（已投递的不会重复投）`, 'warn');
-        runAutomation(message.config);
+        runAutomation(message.config, {
+          count: message.resumeCount,
+          priorApplied: message.priorApplied,
+          priorSkipped: message.priorSkipped,
+          priorError: message.priorError
+        });
         sendResponse({ ok: true });
         return true;
       }

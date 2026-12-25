@@ -52,7 +52,14 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === 'loading' && latestState.running) {
     const resumeCount = (pendingResume && pendingResume.tabId === tabId ? pendingResume.resumeCount : 0) + 1;
     if (latestState.config && resumeCount <= MAX_AUTO_RESUME) {
-      pendingResume = { tabId, config: latestState.config, resumeCount };
+      pendingResume = {
+        tabId,
+        config: latestState.config,
+        resumeCount,
+        priorApplied: latestState.appliedCount || 0,
+        priorSkipped: latestState.skippedCount || 0,
+        priorError: latestState.errorCount || 0
+      };
       markInterrupted(`⚠️ 任务中断：Boss 页面发生整页跳转或刷新（多为风控触发，页面加载完成后将自动续跑，第 ${resumeCount}/${MAX_AUTO_RESUME} 次）`);
     } else {
       pendingResume = null;
@@ -63,11 +70,27 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     const job = pendingResume;
     pendingResume = null;
     // 等页面脚本就绪并稍作冷却再续跑；content script 尚未就绪时补试一次
+    const sendResume = () =>
+      chrome.tabs
+        .sendMessage(tabId, {
+          type: 'BA_RESUME',
+          config: job.config,
+          resumeCount: job.resumeCount,
+          priorApplied: job.priorApplied,
+          priorSkipped: job.priorSkipped,
+          priorError: job.priorError
+        })
+        .catch(() => {});
     setTimeout(() => {
-      chrome.tabs.sendMessage(tabId, { type: 'BA_RESUME', config: job.config, resumeCount: job.resumeCount }).catch(() => {
-        setTimeout(() => {
-          chrome.tabs.sendMessage(tabId, { type: 'BA_RESUME', config: job.config, resumeCount: job.resumeCount }).catch(() => {});
-        }, 5000);
+      chrome.tabs.sendMessage(tabId, {
+        type: 'BA_RESUME',
+        config: job.config,
+        resumeCount: job.resumeCount,
+        priorApplied: job.priorApplied,
+        priorSkipped: job.priorSkipped,
+        priorError: job.priorError
+      }).catch(() => {
+        setTimeout(sendResume, 5000);
       });
     }, 8000);
   }
