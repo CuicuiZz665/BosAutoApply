@@ -257,6 +257,16 @@
     log(`开始常用语补发扫描（${trigger === 'manual' ? '手动' : '自动'}）...`);
     await saveStateSummary();
 
+    // 补发进行中标记：页面若被刷新（BOSS 风控会让页面自己 reload），新加载
+    // 的脚本据此知道"上一轮没跑完"，自动重新开始（最多自愈 5 次，防止
+    // 刷新死循环）。跑完（含正常扑空）清除标记。
+    try {
+      const attempts = Number(sessionStorage.getItem('ba_followup_pending')) || 0;
+      sessionStorage.setItem('ba_followup_pending', String(attempts + 1));
+    } catch (_e) {
+      /* sessionStorage 不可用时不影响主流程 */
+    }
+
     // 结构化诊断：面板上直接看到每一步的通过情况
     const diag = { conversations: 0, sent: 0, replied: 0, gaveUp: 0, phraseBtn: !!queryFirstVisible(document, SEL.phraseBtn) };
 
@@ -370,6 +380,11 @@
       log(state.lastSummary, 'error');
     } finally {
       state.running = false;
+      try {
+        sessionStorage.removeItem('ba_followup_pending'); // 正常跑完，刷新后不再自愈重跑
+      } catch (_e) {
+        /* 忽略 */
+      }
       await saveStateSummary();
     }
   }
@@ -410,11 +425,22 @@
   // 页面加载后稍等片刻再自动扫描一次（覆盖"任务结束时 background 新开了本页"的场景）。
   // 用 sessionStorage 限每个标签会话只自动跑一次：用户手动刷新消息页不会重新触发，
   // 想再跑用面板里的「🔄 立即补发」。
+  // 例外：上一轮补发进行中页面被刷新打死的（ba_followup_pending），必须自愈重跑——
+  // 否则 BOSS 风控刷一次页面，常用语就永远补不上了。最多自愈 5 次防刷新死循环。
   if (typeof document !== 'undefined') {
     try {
       const forced = sessionStorage.getItem('ba_followup_force');
       if (forced) sessionStorage.removeItem('ba_followup_force');
-      if (forced || !sessionStorage.getItem('ba_followup_auto_ran')) {
+      const pendingAttempts = Number(sessionStorage.getItem('ba_followup_pending')) || 0;
+      if (forced || pendingAttempts > 0) {
+        if (pendingAttempts > 5) {
+          sessionStorage.removeItem('ba_followup_pending');
+          state.lastSummary = '补发多次被页面刷新打断，已停止自愈（请检查消息页是否正常，再点「立即补发」）';
+          saveStateSummary();
+        } else {
+          setTimeout(() => runFollowUp('load'), 4000);
+        }
+      } else if (!sessionStorage.getItem('ba_followup_auto_ran')) {
         sessionStorage.setItem('ba_followup_auto_ran', '1');
         setTimeout(() => runFollowUp('load'), 4000);
       }
