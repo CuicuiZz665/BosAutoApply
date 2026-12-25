@@ -141,17 +141,17 @@
           </div>
           <p class="help warn-text">排除词也会匹配职位描述，请避免过于宽泛的词</p>
 
-          <div class="sub-divider">岗位性质</div>
+          <div class="sub-divider">岗位性质（默认开启，误拦时可在日志确认后取消勾选）</div>
           <label class="check-row" for="skip-proxy-jobs">
-            <input type="checkbox" id="skip-proxy-jobs" />
+            <input type="checkbox" id="skip-proxy-jobs" checked />
             <span>跳过代招/猎头发布的岗位（非公司直招）</span>
           </label>
           <label class="check-row" for="skip-outsourcing">
-            <input type="checkbox" id="skip-outsourcing" />
+            <input type="checkbox" id="skip-outsourcing" checked />
             <span>跳过常见外包/驻场公司（博彦、软通动力、中软国际等名单）</span>
           </label>
           <label class="check-row" for="skip-outsource-keywords">
-            <input type="checkbox" id="skip-outsource-keywords" />
+            <input type="checkbox" id="skip-outsource-keywords" checked />
             <span>跳过描述含外派/驻场/外包特征词的岗位（外包、驻场、驻外、客户现场、第三方签合同、乙方等）</span>
           </label>
           <p class="help">外包公司与特征词名单在插件 src/shared/ 下，可自行增删；特征词在投递前拉取职位描述检查，"排除关键词"也会同时匹配职位描述</p>

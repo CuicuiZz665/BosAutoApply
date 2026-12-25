@@ -116,9 +116,10 @@ function writeConfigToForm(config) {
   els.experience.value = config.experience || '';
   els.degree.value = config.degree || '';
   els.followupPhrase.checked = config.followUpPhrase !== false; // 默认开启
-  els.skipProxyJobs.checked = !!config.skipProxyJobs;
-  els.skipOutsourcing.checked = !!config.skipOutsourcing;
-  els.skipOutsourceKeywords.checked = !!config.skipOutsourceKeywords;
+  // 岗位性质三个过滤默认开启（未设置视为开启；v1.4 起由迁移逻辑保证老配置也开启一次）
+  els.skipProxyJobs.checked = config.skipProxyJobs !== false;
+  els.skipOutsourcing.checked = config.skipOutsourcing !== false;
+  els.skipOutsourceKeywords.checked = config.skipOutsourceKeywords !== false;
   els.maxApplications.value = config.maxApplications || 20;
   els.minDelay.value = (config.minDelayMs || 3000) / 1000;
   els.maxDelay.value = (config.maxDelayMs || 8000) / 1000;
@@ -128,7 +129,17 @@ function writeConfigToForm(config) {
 
 async function loadSavedConfig() {
   const data = await chrome.storage.local.get(STORAGE_KEY_CONFIG);
-  writeConfigToForm(data[STORAGE_KEY_CONFIG] || {});
+  const config = data[STORAGE_KEY_CONFIG] || {};
+  // v1.4 迁移：岗位性质三个过滤（代招/外包公司/特征词）改为默认开启。
+  // 只强制开启这一次；之后用户在面板里取消勾选会照常保存。
+  if (!config.natureFiltersDefaulted) {
+    config.skipProxyJobs = true;
+    config.skipOutsourcing = true;
+    config.skipOutsourceKeywords = true;
+    config.natureFiltersDefaulted = true;
+    await saveConfig(config);
+  }
+  writeConfigToForm(config);
 }
 
 async function saveConfig(config) {
