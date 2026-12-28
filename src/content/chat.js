@@ -10,7 +10,9 @@
 //   是另一个隐藏的"交换电话"确认弹窗，绝不能用）
 // - **点击面板里的 li = 直接触发发送**，不经过输入框和发送按钮
 //
-// 触发时机：投递任务结束后由 background 唤醒/后台开页；页面加载后自动扫描。
+// 触发时机：投递任务结束后由 background 唤醒（含后台开页后主动唤起）、
+// 面板「🔄 立即补发」；页面加载后默认不自动跑——v1.6 起需在面板显式勾选
+// 「打开消息页时自动补发」才会跟页面加载触发。
 //
 // 安全设计：
 // - 发送后 BOSS 会把会话顶置重排，因此每一轮都重新查询列表（不缓存元素引用）
@@ -47,6 +49,13 @@
 
   function randomDelay(minMs, maxMs) {
     return minMs + Math.random() * (maxMs - minMs);
+  }
+
+  // 跳过类分支的会话间隔：即使只是"点开看了看就关"，连续切换会话在视觉上
+  // 就是页面一直闪，且短间隔高频点击更容易触发风控。比发送分支（3~8 秒）
+  // 短，因为没发生实际交互，但保证每次切换之间有可见停顿。
+  function skipPause() {
+    return sleep(randomDelay(1500, 4000));
   }
 
   function isVisible(el) {
@@ -313,6 +322,7 @@
         if (status === 'replied') {
           entry.doneAt = Date.now(); // 对方回过话，无需补发，永久跳过
           diag.replied += 1;
+          await skipPause();
           continue;
         }
         if (status === 'unknown') {
@@ -325,6 +335,7 @@
           }
           done[key] = entry;
           await saveDoneMap(done);
+          await skipPause();
           continue;
         }
 
@@ -342,6 +353,7 @@
             }
             done[key] = entry;
             await saveDoneMap(done);
+            await skipPause();
             continue;
           }
         } else if (result.ok) {
@@ -411,6 +423,20 @@
     });
   }
 
+  // 自动启动决策（纯函数，便于测试）：页面加载后是否自动开始补发。
+  // v1.6 起默认关闭——此前每个新标签页打开消息页都会无条件自动跑一轮，
+  // 页面自己逐个点会话、弹收常用语面板，用户看到的就是"一打开就闪"。
+  // 现在只认三种显式来源：
+  // - forced：background 兜底刷新前注入的强制标记（扩展重载后旧标签失联）
+  // - pending：上一轮补发被页面刷新打断的自愈重跑（次数上限由调用方控制）
+  // - autoFollowup：用户在面板显式勾选「打开消息页时自动补发」（默认不勾），
+  //   且本标签会话还没自动跑过（ba_followup_auto_ran 防刷新重触发）
+  function decideAutoStart({ forced, pending, autoFollowup, autoRan }) {
+    if (forced) return true;
+    if (pending > 0) return true;
+    return autoFollowup === true && !autoRan;
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       listItemLastMsgIsMine,
@@ -418,34 +444,56 @@
       chatRecordSignature,
       normalizePhraseText,
       phrasePanelIfOpen,
-      closePhrasePanel
+      closePhrasePanel,
+      decideAutoStart
     };
   }
 
-  // 页面加载后稍等片刻再自动扫描一次（覆盖"任务结束时 background 新开了本页"的场景）。
-  // 用 sessionStorage 限每个标签会话只自动跑一次：用户手动刷新消息页不会重新触发，
-  // 想再跑用面板里的「🔄 立即补发」。
-  // 例外：上一轮补发进行中页面被刷新打死的（ba_followup_pending），必须自愈重跑——
-  // 否则 BOSS 风控刷一次页面，常用语就永远补不上了。最多自愈 5 次防刷新死循环。
+  // 页面加载后是否自动跑由 decideAutoStart 决定（v1.6 起默认不自动跑）。
+  // 任务结束后的正常补发不依赖这里：已有消息页由 background 直接 sendMessage
+  // 唤醒，后台新开的消息页由 background 等加载完成后主动唤起。
+  // 例外保留：上一轮补发进行中页面被刷新打死的（ba_followup_pending），必须
+  // 自愈重跑——否则 BOSS 风控刷一次页面，常用语就永远补不上了。最多自愈
+  // 5 次防刷新死循环。
   if (typeof document !== 'undefined') {
-    try {
-      const forced = sessionStorage.getItem('ba_followup_force');
-      if (forced) sessionStorage.removeItem('ba_followup_force');
-      const pendingAttempts = Number(sessionStorage.getItem('ba_followup_pending')) || 0;
-      if (forced || pendingAttempts > 0) {
-        if (pendingAttempts > 5) {
-          sessionStorage.removeItem('ba_followup_pending');
-          state.lastSummary = '补发多次被页面刷新打断，已停止自愈（请检查消息页是否正常，再点「立即补发」）';
-          saveStateSummary();
-        } else {
-          setTimeout(() => runFollowUp('load'), 4000);
-        }
-      } else if (!sessionStorage.getItem('ba_followup_auto_ran')) {
-        sessionStorage.setItem('ba_followup_auto_ran', '1');
-        setTimeout(() => runFollowUp('load'), 4000);
+    (async () => {
+      let forced = false;
+      let pending = 0;
+      let autoRan = false;
+      try {
+        forced = !!sessionStorage.getItem('ba_followup_force');
+        if (forced) sessionStorage.removeItem('ba_followup_force');
+        pending = Number(sessionStorage.getItem('ba_followup_pending')) || 0;
+        autoRan = !!sessionStorage.getItem('ba_followup_auto_ran');
+      } catch (_e) {
+        /* sessionStorage 不可用：视为无标记，只剩配置开关这一条路 */
       }
-    } catch (_e) {
-      setTimeout(() => runFollowUp('load'), 4000); // sessionStorage 不可用时退回原行为
-    }
+      let autoFollowup = false;
+      try {
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+          const data = await chrome.storage.local.get('ba_config');
+          autoFollowup = !!(data.ba_config && data.ba_config.autoFollowup);
+        }
+      } catch (_e) {
+        /* 配置读不到：保守视为关闭，绝不自动跑 */
+      }
+      if (!decideAutoStart({ forced, pending, autoFollowup, autoRan })) return;
+      if (pending > 5) {
+        try {
+          sessionStorage.removeItem('ba_followup_pending');
+        } catch (_e) {
+          /* 忽略 */
+        }
+        state.lastSummary = '补发多次被页面刷新打断，已停止自愈（请检查消息页是否正常，再点「立即补发」）';
+        saveStateSummary();
+        return;
+      }
+      try {
+        if (!forced && pending <= 0) sessionStorage.setItem('ba_followup_auto_ran', '1');
+      } catch (_e) {
+        /* 忽略 */
+      }
+      setTimeout(() => runFollowUp('load'), 4000);
+    })();
   }
 })();

@@ -14,9 +14,9 @@ let latestState = {
 // 整页跳转/刷新）任务就无声死亡——这里记录 tabId 用于把中断显式化。
 let lastProgressTabId = null;
 
-// 常用语补发：已有消息页就唤醒它运行，没有就在后台开一个（不抢焦点；
-// chat.js 加载后 4 秒自动开始补发）。投递刚结束时会话列表可能还没渲染出
-// 新会话，先等几秒再触发。
+// 常用语补发：已有消息页就唤醒它运行，没有就在后台开一个（不抢焦点），
+// 等新页加载完成后再主动唤醒（v1.6 起消息页默认不再"加载后自动跑"）。
+// 投递刚结束时会话列表可能还没渲染出新会话，先等几秒再触发。
 function scheduleChatFollowup() {
   setTimeout(() => {
     chrome.tabs
@@ -34,7 +34,7 @@ function scheduleChatFollowup() {
             if (now - (followupReloadAt.get(tabId) || 0) >= 300000) {
               followupReloadAt.set(tabId, now);
               // 扩展刷新后，旧消息页标签里没有内容脚本（消息无人接收）：
-              // 设强制标记并刷新该页，脚本注入后自动开始补发
+              // 设强制标记并刷新该页，脚本注入后凭标记自动开始补发
               await chrome.scripting
                 .executeScript({
                   target: { tabId },
@@ -45,7 +45,19 @@ function scheduleChatFollowup() {
             }
           }
         } else {
-          await chrome.tabs.create({ url: 'https://www.zhipin.com/web/geek/chat', active: false });
+          const tab = await chrome.tabs.create({ url: 'https://www.zhipin.com/web/geek/chat', active: false });
+          // 新开页不依赖页面自动跑：等加载完成、content script 就绪后主动唤起。
+          // complete 后再留 5 秒缓冲（document_idle 注入 + 会话列表渲染），
+          // 失败补试一次（SPA 冷启动慢时脚本可能还没挂上监听）
+          chrome.tabs.onUpdated.addListener(function followupReady(tabId, info) {
+            if (tabId !== tab.id || info.status !== 'complete') return;
+            chrome.tabs.onUpdated.removeListener(followupReady);
+            const fire = (retried) =>
+              chrome.tabs.sendMessage(tab.id, { type: 'BA_FOLLOWUP_RUN' }).catch(() => {
+                if (!retried) setTimeout(() => fire(true), 8000);
+              });
+            setTimeout(() => fire(false), 5000);
+          });
         }
       })
       .catch(() => {

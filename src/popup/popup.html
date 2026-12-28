@@ -168,6 +168,11 @@
             <span>投递后自动补发常用语第一条</span>
           </label>
           <p class="help">勾选 = 任务结束后自动补发（默认开启）；取消勾选仅对本次任务生效，下次自动恢复</p>
+          <label class="check-row" for="auto-followup">
+            <input type="checkbox" id="auto-followup" />
+            <span>打开消息页时也自动补发（默认关）</span>
+          </label>
+          <p class="help">勾选后：只要打开消息页就自动扫描补发；不勾则只有投递结束后和点「立即补发」才会跑</p>
           <div class="followup-row">
             <button type="button" id="followup-run-btn" class="mini-btn">🔄 立即补发</button>
             <span id="followup-status" class="sync-time"></span>

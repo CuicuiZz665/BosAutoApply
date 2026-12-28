@@ -24,6 +24,7 @@ const els = {
   experience: document.getElementById('experience'),
   degree: document.getElementById('degree'),
   followupPhrase: document.getElementById('followup-phrase'),
+  autoFollowup: document.getElementById('auto-followup'),
   skipProxyJobs: document.getElementById('skip-proxy-jobs'),
   skipOutsourcing: document.getElementById('skip-outsourcing'),
   skipOutsourceKeywords: document.getElementById('skip-outsource-keywords'),
@@ -91,6 +92,7 @@ function readConfigFromForm() {
     experience: els.experience.value,
     degree: els.degree.value,
     followUpPhrase: els.followupPhrase.checked,
+    autoFollowup: els.autoFollowup.checked,
     skipProxyJobs: els.skipProxyJobs.checked,
     skipOutsourcing: els.skipOutsourcing.checked,
     skipOutsourceKeywords: els.skipOutsourceKeywords.checked,
@@ -116,6 +118,9 @@ function writeConfigToForm(config) {
   els.experience.value = config.experience || '';
   els.degree.value = config.degree || '';
   els.followupPhrase.checked = config.followUpPhrase !== false; // 默认开启
+  // v1.6：默认关闭。此前打开消息页就无条件自动补发，页面自己点会话/弹面板，
+  // 用户观感是"一打开就一直闪"；现在只有显式勾选才跟页面加载触发
+  els.autoFollowup.checked = config.autoFollowup === true;
   // 岗位性质三个过滤默认开启（未设置视为开启；v1.4 起由迁移逻辑保证老配置也开启一次）
   els.skipProxyJobs.checked = config.skipProxyJobs !== false;
   els.skipOutsourcing.checked = config.skipOutsourcing !== false;
